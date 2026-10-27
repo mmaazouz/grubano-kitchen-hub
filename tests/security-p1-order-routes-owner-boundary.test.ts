@@ -18,6 +18,9 @@ import { NextRequest } from 'next/server'
 //   • POST /pay releases a PaymentIntent secret to the OWNER only: on an order that already carries a
 //     live PaymentIntent, a non-owner is refused BEFORE `retrieveIntent` — the call that would hand
 //     back the existing client_secret — and nothing is created, cancelled or written;
+//   • every GET /api/orders/[id] answer is `Cache-Control: private, no-store` (an owner-scoped body
+//     carrying a delivery address, items and totals must never be stored by a browser or a proxy —
+//     /eat/track's merged poll issues it WITHOUT `cache: 'no-store'`).
 //
 // RED proofs for each guard are recorded in the agent-B report (guard removed → named test fails).
 
@@ -159,6 +162,25 @@ describe('GET /api/orders/[id] — `ownerId` names the AUTHENTICATED caller, and
     const admin = await (await get()).json()
     expect(admin.ownerId).toBe('adm-1')
     expect(adoptOwnedOrder(admin, A)).toBeNull()
+  })
+})
+
+describe('GET /api/orders/[id] — no answer may be stored by a browser or a shared cache', () => {
+  it('every outcome (200 owner, 401, 403 non-owner, 404) is Cache-Control: private, no-store', async () => {
+    const cases: Array<[string, () => void, number]> = [
+      ['owner', () => getToken.mockResolvedValue({ sub: A }), 200],
+      ['no session', () => getToken.mockResolvedValue(null), 401],
+      ['non-owner', () => getToken.mockResolvedValue({ sub: B }), 403],
+      ['missing order', () => { getToken.mockResolvedValue({ sub: A }); db.order.findUnique.mockResolvedValueOnce(null) }, 404],
+    ]
+    for (const [label, arrange, status] of cases) {
+      arrange()
+      const res = await get()
+      expect(res.status, label).toBe(status)
+      const cc = res.headers.get('cache-control') ?? ''
+      expect(cc, `${label}: Cache-Control`).toMatch(/\bno-store\b/)
+      expect(cc, `${label}: Cache-Control`).toMatch(/\bprivate\b/)
+    }
   })
 })
 
