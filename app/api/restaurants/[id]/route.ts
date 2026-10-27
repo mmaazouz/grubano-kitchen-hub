@@ -13,6 +13,7 @@ import { smallOrderFeeConfigCents, smallOrderThresholdCents } from '@/lib/pricin
 import { isDeliveryFulfillmentEnabled } from '@/lib/fulfillment'
 import { isTipsEnabled } from '@/lib/tips'
 import { realReviewCounts } from '@/lib/review-stats'
+import { publicLocation } from '@/lib/public-restaurant'
 
 // ── GET /api/restaurants/:id ──────────────────────────────────────────────────
 // Returns full restaurant details + menu grouped by category
@@ -276,9 +277,11 @@ export async function GET(
         minOrder:     restaurant.minOrder,
         deliveryFee:  restaurant.deliveryFee,
         city:         restaurant.city,
-        address:      restaurant.address,
-        lat:          restaurant.lat,
-        lng:          restaurant.lng,
+        // PRIVACY (hotfix 2026-10-27) — street + coordinates = the click &
+        // collect destination of a PUBLISHED establishment only. Unpublished
+        // (under admin review / paused) → address/lat/lng null; the menu stays
+        // readable by id (dine-in QR, admin preview). lib/public-restaurant.
+        ...publicLocation(restaurant),
       },
       // Additive — consumer badge/card (Agent 13 étape 2). hoursConfigured=false
       // ⇒ no badge at all (T1.Q3 keeps unconfigured establishments untouched).
