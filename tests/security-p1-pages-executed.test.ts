@@ -38,6 +38,8 @@ const stubs = vi.hoisted(() => ({
   Wallet: function WalletPaymentButtonStub() { return null },
   QR:     function QRCodeSVGStub() { return null },
   Link:   function LinkStub(p: { children?: unknown }) { return p.children ?? null },
+  Claim:  function ClaimSectionStub() { return null },
+  Map:    function CourierMapStub() { return null },
 }))
 const { db, stripe, intents } = vi.hoisted(() => {
   const intents = new Map<string, { id: string; client_secret: string; amount: number; application_fee_amount: number; transfer_data?: { destination: string }; status: string }>()
@@ -98,6 +100,8 @@ vi.mock('next-intl', () => {
 vi.mock('@/components/payments/StripeTicketPayment', () => ({ default: stubs.Stripe }))
 vi.mock('@/components/eat/WalletPaymentButton', () => ({ default: stubs.Wallet }))
 vi.mock('qrcode.react', () => ({ QRCodeSVG: stubs.QR }))
+vi.mock('@/components/claims/ClaimSection', () => ({ default: stubs.Claim }))
+vi.mock('@/components/CourierMap', () => ({ default: stubs.Map }))
 vi.mock('@/lib/eat-addresses', () => ({
   readAddresses: () => [], formatAddress: () => '', currentAddressStamp: () => null,
   sessionAddressStamp: () => null, ADDRESS_EVENT: 'grubano:eat-addresses',
@@ -119,9 +123,11 @@ import { runtime, walk, type ElementLike, type Painted } from './support/hook-ru
 import CheckoutPage from '@/app/[locale]/eat/checkout/[orderId]/page'
 import PickupPassScreen from '@/app/[locale]/eat/order/[orderId]/pickup/page'
 import OrderHelpScreen from '@/app/[locale]/eat/order/[orderId]/help/page'
+import TrackPage from '@/app/[locale]/eat/track/[orderId]/page'
 import { GET as ORDER_GET } from '@/app/api/orders/[id]/route'
 import { POST as PAY } from '@/app/api/orders/[id]/pay/route'
 import { POST as CONFIRM } from '@/app/api/orders/[id]/confirm/route'
+import { GET as COURIER_GET } from '@/app/api/orders/[id]/courier-position/route'
 
 vi.stubGlobal('React', React)
 vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true })
@@ -157,7 +163,7 @@ async function serve(c: Call): Promise<void> {
   w.reqUser = c.cookie
   let res: Response
   const claims = c.url.match(/^\/api\/claims(?:\?orderId=(.+))?$/)
-  const m = c.url.match(/^\/api\/orders\/([^/?]+)(\/pay|\/confirm)?$/)
+  const m = c.url.match(/^\/api\/orders\/([^/?]+)(\/pay|\/confirm|\/courier-position)?$/)
   if (claims) {
     const orderId = c.method === 'GET' ? decodeURIComponent(claims[1] ?? '') : (JSON.parse(c.body ?? '{}') as { orderId?: string }).orderId ?? ''
     const owner = !!c.cookie && ORDERS[orderId]?.consumerId === c.cookie
@@ -168,6 +174,7 @@ async function serve(c: Call): Promise<void> {
     const req = new NextRequest(`http://x${c.url}`, { method: c.method })
     res = !m[2] ? await ORDER_GET(req, { params: { id } })
       : m[2] === '/pay' ? await PAY(req, { params: { id } })
+      : m[2] === '/courier-position' ? await COURIER_GET(req, { params: { id } })
       : await CONFIRM(req, { params: { id } })
   } else {
     throw new Error(`unexpected request ${c.method} ${c.url}`)
@@ -192,7 +199,7 @@ function signIn(user: string | null) {
   w.session = user ? { status: 'authenticated', userId: user } : { status: 'unauthenticated', userId: undefined }
   w.cookie = user
 }
-const LEAVES = new Set<unknown>([stubs.Stripe, stubs.Wallet, stubs.QR, stubs.Link])
+const LEAVES = new Set<unknown>([stubs.Stripe, stubs.Wallet, stubs.QR, stubs.Link, stubs.Claim, stubs.Map])
 const paint = (tree: unknown = runtime.tree): Painted => walk(tree, LEAVES)
 const secretsMounted = (p: Painted) =>
   p.leaves.filter((l) => l.type === stubs.Stripe || l.type === stubs.Wallet).map((l) => l.props.clientSecret)
@@ -439,5 +446,36 @@ describe('help — the REAL page: order, claim scope, refund draft and the claim
     expect(net.filter((c) => c.cookie === B).map((c) => [c.method, c.url.split('?')[0]])).toEqual([['GET', `/api/orders/${ORDER_A}`]])
     expect(net.filter((c) => c.url.startsWith('/api/claims')).length).toBe(2) // A's eligibility GET + A's POST
     expectNoneOfA(paint(), 'settled under B')
+  })
+})
+
+// ═══════════════════════════════ /eat/track/[orderId] (PR #21) ══════════════════════════════════
+describe('track — the REAL page (merged PR #21) against the REAL order + courier-position routes', () => {
+  it('T1 — A\'s tracking (recap + claim section) → the tab moves to B: nothing of A on the first frame, B\'s fresh read is refused by the server, no redirect, A\'s poll is torn down', async () => {
+    signIn(A); w.orderId = ORDER_A
+    runtime.mount(TrackPage, {})
+    await runtime.settle()
+    await serveUntilQuiet()
+    const mine = paint()
+    expect(mine.text).toContain('RESTO-OF-A')
+    expect(mine.leaves.some((l) => l.type === stubs.Claim)).toBe(true)
+
+    signIn(B)
+    const first = paint(runtime.render())
+    expectNoneOfA(first, 'first frame under B')
+    expect(first.leaves.some((l) => l.type === stubs.Claim || l.type === stubs.Map)).toBe(false)
+
+    runtime.commit()
+    expect(open().map((c) => [c.url, c.cookie])).toEqual([
+      [`/api/orders/${ORDER_A}`, B],
+      [`/api/orders/${ORDER_A}/courier-position`, B],
+    ])
+    await serveUntilQuiet()
+    expect(net.filter((c) => c.cookie === B).map((c) => c.status)).toEqual([403, 404])
+    const settled = paint()
+    expect(settled.text).toContain('eat.track.notFound')
+    expectNoneOfA(settled, 'settled under B')
+    expect(w.router.push).not.toHaveBeenCalled()
+    runtime.unmount() // tears the 15 s poll interval down
   })
 })
