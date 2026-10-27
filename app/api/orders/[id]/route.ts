@@ -11,6 +11,12 @@ import { loadOrderRefundSummary, emptyRefundSummary, summaryAnomaly } from '@/li
 
 // ── GET /api/orders/:id ───────────────────────────────────────────────────────
 
+// Every answer of this owner-scoped read is `private, no-store`. The body carries a delivery
+// address, the items, the totals and the refund read-model of ONE consumer; without an explicit
+// directive a browser or an intermediary may keep it, and /eat/track polls this route WITHOUT
+// `cache: 'no-store'`. Header only — no field of the body changes.
+const NO_STORE = { 'Cache-Control': 'private, no-store, max-age=0' } as const
+
 export async function GET(
   req: NextRequest,
   { params }: { params: { id: string } },
@@ -18,7 +24,7 @@ export async function GET(
   try {
     const token = await getToken({ req })
     if (!token) {
-      return NextResponse.json({ error: 'Authentification requise' }, { status: 401 })
+      return NextResponse.json({ error: 'Authentification requise' }, { status: 401, headers: NO_STORE })
     }
 
     const order = await prisma.order.findUnique({
@@ -46,7 +52,7 @@ export async function GET(
     })
 
     if (!order) {
-      return NextResponse.json({ error: 'Commande introuvable' }, { status: 404 })
+      return NextResponse.json({ error: 'Commande introuvable' }, { status: 404, headers: NO_STORE })
     }
 
     // A consumer may read ONLY their own order (byte-identical). A staff caller
@@ -59,10 +65,10 @@ export async function GET(
     if (!isOwner) {
       const scope = await resolveEstablishmentScope(null)
       if (!scope.ok) {
-        return NextResponse.json({ error: scope.error }, { status: scope.status })
+        return NextResponse.json({ error: scope.error }, { status: scope.status, headers: NO_STORE })
       }
       if (scope.role !== 'admin' && !scope.ownedIds.includes(order.restaurantId)) {
-        return NextResponse.json({ error: 'Commande introuvable' }, { status: 404 })
+        return NextResponse.json({ error: 'Commande introuvable' }, { status: 404, headers: NO_STORE })
       }
     }
 
@@ -172,9 +178,9 @@ export async function GET(
         restaurant:      order.restaurant,
         driverLocation:  null,
       },
-    })
+    }, { headers: NO_STORE })
   } catch (err) {
     console.error('[GET /api/orders/:id]', err)
-    return NextResponse.json({ error: 'Erreur serveur' }, { status: 500 })
+    return NextResponse.json({ error: 'Erreur serveur' }, { status: 500, headers: NO_STORE })
   }
 }
