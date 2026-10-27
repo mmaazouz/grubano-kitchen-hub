@@ -5,11 +5,12 @@ import { NextRequest } from 'next/server'
 //
 // tests/eat-checkout-account-isolation.test.ts and tests/eat-order-aux-account-scope.test.ts prove the
 // discipline of PR #26 / #27 on a MODEL of each page (plus source pins). This suite runs the pages
-// THEMSELVES — app/[locale]/eat/checkout/[orderId]/page.tsx, …/order/[orderId]/pickup/page.tsx and
-// …/order/[orderId]/help/page.tsx — on a minimal deterministic hook runtime (tests/support/hook-runtime),
-// and answers their requests with the REAL route handlers GET /api/orders/[id], POST /api/orders/[id]/pay
-// and POST /api/orders/[id]/confirm (Prisma, NextAuth's getToken and Stripe mocked). The browser cookie
-// is modelled as `w.cookie` and captured AT SEND TIME, exactly like a browser attaches it.
+// THEMSELVES — app/[locale]/eat/checkout/[orderId]/page.tsx, …/order/[orderId]/{pickup,rate,help}/page.tsx
+// and (merged PR #21) …/track/[orderId]/page.tsx — on a minimal deterministic hook runtime
+// (tests/support/hook-runtime), and answers their requests with the REAL route handlers
+// GET /api/orders/[id], POST /api/orders/[id]/pay, POST /api/orders/[id]/confirm and
+// GET /api/orders/[id]/courier-position (Prisma, NextAuth's getToken and Stripe mocked). The browser
+// cookie is modelled as `w.cookie` and captured AT SEND TIME, exactly like a browser attaches it.
 //
 // /api/claims is answered by a small stub that applies the route's owner rule (its real ownership is
 // pinned by tests/claims-routes.test.ts); everything the help page does with the answer is its own code.
@@ -124,6 +125,7 @@ import CheckoutPage from '@/app/[locale]/eat/checkout/[orderId]/page'
 import PickupPassScreen from '@/app/[locale]/eat/order/[orderId]/pickup/page'
 import OrderHelpScreen from '@/app/[locale]/eat/order/[orderId]/help/page'
 import TrackPage from '@/app/[locale]/eat/track/[orderId]/page'
+import RateScreen from '@/app/[locale]/eat/order/[orderId]/rate/page'
 import { GET as ORDER_GET } from '@/app/api/orders/[id]/route'
 import { POST as PAY } from '@/app/api/orders/[id]/pay/route'
 import { POST as CONFIRM } from '@/app/api/orders/[id]/confirm/route'
@@ -446,6 +448,35 @@ describe('help — the REAL page: order, claim scope, refund draft and the claim
     expect(net.filter((c) => c.cookie === B).map((c) => [c.method, c.url.split('?')[0]])).toEqual([['GET', `/api/orders/${ORDER_A}`]])
     expect(net.filter((c) => c.url.startsWith('/api/claims')).length).toBe(2) // A's eligibility GET + A's POST
     expectNoneOfA(paint(), 'settled under B')
+  })
+})
+
+// ═══════════════════════════════ /eat/order/[orderId]/rate ═══════════════════════════════════════
+describe('rate — the REAL page + REAL lib/eat-order-scope + REAL GET /api/orders/[id]', () => {
+  it('R1 — A\'s post-delivery recap (restaurant, ref, total, checkout tip) → the tab moves to B: the first frame shows none of it, the server refuses B, « not found », no redirect', async () => {
+    ORDERS[ORDER_A].status = 'delivered'
+    ORDERS[ORDER_A].tipCents = 150
+    signIn(A); w.orderId = ORDER_A
+    runtime.mount(RateScreen, {})
+    await runtime.settle()
+    await serveUntilQuiet()
+    const mine = paint()
+    expect(mine.text).toContain('RESTO-OF-A')
+    expect(mine.text).toContain('1,50') // the tip A paid at checkout (read-only recap)
+
+    signIn(B)
+    const first = paint(runtime.render())
+    expectNoneOfA(first, 'first frame under B')
+    expect(first.text).not.toContain('1,50')
+
+    runtime.commit()
+    await serveUntilQuiet()
+    expect(net.filter((c) => c.cookie === B).map((c) => c.status)).toEqual([403])
+    const settled = paint()
+    expect(settled.text).toContain('eat.postDelivery.notFoundTitle')
+    expectNoneOfA(settled, 'settled under B')
+    expect(settled.text).not.toContain('1,50')
+    expect(w.router.push).not.toHaveBeenCalled()
   })
 })
 
