@@ -332,6 +332,43 @@ describe('checkout — the REAL page bound to the REAL GET /api/orders/[id] and 
   })
 })
 
+describe('checkout + pickup — sign-out broadcast (A → signed out, then B signs in on the same mount)', () => {
+  it('L1 — nothing of A on the signed-out frame (checkout at the PAY stage and pickup pass); checkout redirects once off the live session; no request is issued while signed out', async () => {
+    await checkoutAtPayStageAsA()
+    const before = net.length
+    signIn(null) // NextAuth `signout` broadcast: status → 'unauthenticated'
+    const out = paint(runtime.render())
+    expect(secretsMounted(out)).toEqual([])
+    expectNoneOfA(out, 'checkout, signed-out frame')
+    runtime.commit()
+    await runtime.settle()
+    expect(w.router.push.mock.calls).toEqual([['/eat/auth']])
+    expect(net.length).toBe(before)
+
+    runtime.unmount(); net = []; vi.clearAllMocks()
+    ORDERS[ORDER_A].status = 'ready'
+    signIn(A); w.orderId = ORDER_A
+    runtime.mount(PickupPassScreen, {})
+    await runtime.settle()
+    await serveUntilQuiet()
+    expect(paint().text).toContain('RESTO-OF-A')
+    signIn(null)
+    const signedOut = paint(runtime.render())
+    expectNoneOfA(signedOut, 'pickup, signed-out frame')
+    expect(signedOut.text).toContain('eat.pickup.signInTitle')
+    runtime.commit()
+    await runtime.settle()
+    expect(net.filter((c) => c.cookie === null)).toEqual([])
+    // B signs in on the same mount: a FRESH read under B, refused by the server.
+    signIn(B)
+    expectNoneOfA(paint(runtime.render()), 'pickup, first frame under B')
+    runtime.commit()
+    await serveUntilQuiet()
+    expect(net.filter((c) => c.cookie === B).map((c) => c.status)).toEqual([403])
+    expectNoneOfA(paint(), 'pickup, settled under B')
+  })
+})
+
 // ══════════════════════════════ /eat/order/[orderId]/pickup ══════════════════════════════════════
 describe('pickup — the REAL page + REAL lib/eat-order-scope + REAL GET /api/orders/[id]', () => {
   it('P1 — A\'s pass (QR, items, total, restaurant) → the tab moves to B: the first frame is a skeleton, then the server\'s 403 reads « not found »; no redirect', async () => {
