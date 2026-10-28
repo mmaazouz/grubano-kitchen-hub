@@ -49,6 +49,7 @@ describe('matrix.json — completeness', () => {
     expect(k.modes.includes('auto-live')).toBe(k.probes.length > 0)
     if (k.modes.includes('human') || k.modes.includes('decision')) expect(k.human).toBeTruthy()
     if (k.modes.includes('decision')) expect(k.decision).toMatch(/^D-\d$/)
+    if (k.decision) expect(k.modes).toContain('decision')
     for (const f of k.tests) expect(existsSync(path.join(ROOT, f)), f).toBe(true)
   })
 })

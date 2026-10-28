@@ -99,7 +99,7 @@
     {
       "id": "R-S8", "block": "S", "objectives": [7],
       "title": "Réseau transitoire (Offline puis F5)",
-      "modes": ["human"],
+      "modes": ["human", "decision"],
       "tests": [],
       "probes": [],
       "human": "DevTools Offline sur pickup puis en ligne + F5 ; Offline puis retour sur le checkout.",
