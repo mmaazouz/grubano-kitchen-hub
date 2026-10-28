@@ -141,6 +141,15 @@ describe('each broken variant turns its own probe red (positive controls)', () =
     expect(rep.results.every((r) => r.status === 'FAIL')).toBe(true)
   })
 
+  it('sw.js differing from the local file by line endings only (Windows checkout vs Linux build) is PASS', async () => {
+    const lf = Buffer.from(SW.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+    const crlf = Buffer.from(lf.toString('utf8').replace(/\n/g, '\r\n'), 'utf8')
+    for (const served of [lf, crlf]) {
+      world['/sw.js'] = { status: 200, body: served }
+      expect(statusOf(await run(), 'P-S9')).toEqual(['PASS'])
+    }
+  })
+
   it('a dynamic account page with no-store is PASS (the WARN really depends on the header)', async () => {
     world['/fr/eat/cart'] = html(200, DYNAMIC_CC)
     const rep = await run()

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // ── RECETTE V1 — LOCAL RUNNER: EXECUTES THE TESTS OF THE MATRIX AND WRITES THE PASS/FAIL TABLE ───────
 //
 // Reads qa/recette-v1/matrix.json, runs (vitest, no network, no database) every test file the cases

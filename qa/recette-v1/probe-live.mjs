@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // ── RECETTE V1 — READ-ONLY HTTP PROBES OF A RUNNING GRUBANO BUILD ─────────────────────────────────────
 //
 // Runs the automatable part of the live recette (R-V1, R-S1, R-S6, R-S9, R-C1, R-D1, R-D2, R-D5, R-F3)
@@ -79,6 +78,9 @@ export function hasValue(v, key) {
 }
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+// A Windows checkout (core.autocrlf) holds public/sw.js with CRLF while a Linux build serves LF: hash
+// the text with LF line endings so an EOL-only difference is not reported as a different worker.
+const sha256Lf = (buf) => sha256(Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8'))
 const cacheHeaders = (res) => ({
   'cache-control': res.headers.get('cache-control'),
   age: res.headers.get('age'),
@@ -187,8 +189,8 @@ export async function runProbes({
   await guard('P-S9', ['R-S9'], 'sw.js servi = public/sw.js exécuté par les tests', async () => {
     const { res, body } = await get('/sw.js', 'application/javascript')
     let local = null
-    try { local = sha256(readFileSync(localSwPath)) } catch { /* reported below */ }
-    const served = res.status === 200 ? sha256(body) : null
+    try { local = sha256Lf(readFileSync(localSwPath)) } catch { /* reported below */ }
+    const served = res.status === 200 ? sha256Lf(body) : null
     add({ id: 'P-S9', cases: ['R-S9'], title: 'sw.js servi = public/sw.js exécuté par les tests',
       status: served && local && served === local ? 'PASS' : 'FAIL',
       note: local ? null : `public/sw.js local illisible (${localSwPath})`,
