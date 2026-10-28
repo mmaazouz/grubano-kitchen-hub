@@ -1,0 +1,442 @@
+{
+  "version": 1,
+  "title": "Recette V1 Grubano — matrice PASS/FAIL",
+  "baseCommit": "18da5100",
+  "modes": {
+    "auto-local": "vitest, sans réseau ni base : `node qa/recette-v1/run-local.mjs`",
+    "auto-live": "sonde HTTP en lecture seule (GET, sans cookie) : `node qa/recette-v1/probe-live.mjs`",
+    "human": "navigateur réel, comptes QA-A / QA-B, observateur console `qa/recette-v1/console/ab-observer.js`",
+    "decision": "exige une décision du fondateur avant exécution (D-1 … D-5)"
+  },
+  "severities": {
+    "P0": "NO-GO production, correctif immédiat",
+    "P1": "correctif avant le déploiement production",
+    "P2": "à corriger, non bloquant pilote fermé",
+    "P3": "observé, accepté ou post-V1",
+    "PRE": "précondition manquante : la recette du cas n'est pas valide"
+  },
+  "cases": [
+    {
+      "id": "R-V1", "block": "V", "objectives": [1],
+      "title": "Version servie = livraison attendue",
+      "modes": ["auto-live"],
+      "tests": [],
+      "probes": ["P-V1", "P-H1"],
+      "human": "Fenêtre privée : ouvrir /version.json sur les deux hôtes.",
+      "evidence": "Sortie de la sonde (commit, builder) ou capture du JSON.",
+      "failSeverity": "PRE", "failNote": "Arrêter la recette : un autre SHA signale un rollback ou un push develop."
+    },
+    {
+      "id": "R-S1", "block": "S", "objectives": [1, 7],
+      "title": "En-têtes anti-cache sur les réponses de compte",
+      "modes": ["auto-local", "auto-live", "human"],
+      "tests": ["tests/security-p1-order-routes-owner-boundary.test.ts", "tests/orders-id-ownership-route.test.ts"],
+      "probes": ["P-S1a", "P-S1b", "P-P0"],
+      "human": "Connecté QA-A sur son checkout : en-têtes de réponse de GET /api/orders/<id A> (200) — sans les en-têtes de requête.",
+      "evidence": "Cache-Control: private, no-store sur 401 et 200 ; ni Age ni X-Cache ; document dynamique en no-store.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-S2", "block": "S", "objectives": [1, 5],
+      "title": "A→B même onglet, checkout avec Elements montés",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/security-p1-pages-executed.test.ts", "tests/eat-checkout-account-isolation.test.ts", "tests/eat-checkout-mismatch.test.ts"],
+      "probes": [],
+      "human": "Onglet 1 = QA-A au stade Elements (rien saisi). Onglet 2 même profil : connexion QA-B sans déconnexion. Retour onglet 1 sans recharger, observateur actif.",
+      "evidence": "Observateur : verdict PASS (aucune sentinelle A après bascule + 2 s, GET /api/orders/<A> en 403, aucun POST /pay). Capture recadrée.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-S3", "block": "S", "objectives": [1, 6],
+      "title": "A→B sur pickup, rate, help, track",
+      "modes": ["auto-local", "human", "decision"],
+      "tests": ["tests/security-p1-pages-executed.test.ts", "tests/eat-order-aux-account-scope.test.ts", "tests/eat-track-account-isolation.test.ts"],
+      "probes": [],
+      "human": "Refaire R-S2 sur chacune des 4 pages de la commande de A. Pickup exige une commande payée (D-1).",
+      "evidence": "Observateur par page : aucune donnée de A, aucun GET /api/claims émis sous B.",
+      "failSeverity": "P1", "decision": "D-1"
+    },
+    {
+      "id": "R-S4", "block": "S", "objectives": [1, 2],
+      "title": "Déconnexion puis connexion dans le même onglet",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/security-p1-pages-executed.test.ts", "tests/eatshell-account-isolation.test.ts", "tests/post-login-redirect.test.ts"],
+      "probes": [],
+      "human": "QA-A sur le checkout → déconnexion → connexion QA-B → retour par l'URL de A.",
+      "evidence": "Aucun appel pendant la déconnexion ; sous B : 403 et écran neutre ; checkout/rate redirigent une fois vers /eat/auth.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-S5", "block": "S", "objectives": [1, 7],
+      "title": "Accès direct et F5 sur les 5 URL de A",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/security-p1-order-routes-owner-boundary.test.ts", "tests/orders-id-ownership-route.test.ts", "tests/orders-courier-position-route.test.ts"],
+      "probes": [],
+      "human": "QA-B colle checkout, pickup, rate, help, track de A puis F5 ; contrôle positif : ses propres URL en 200.",
+      "evidence": "5 statuts 403 (colonne Status) + 1 contrôle positif 200.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-S6", "block": "S", "objectives": [7],
+      "title": "Retour arrière et bfcache (pages dynamiques ET pages statiques de compte)",
+      "modes": ["auto-local", "auto-live", "human"],
+      "tests": ["tests/recette-v1/service-worker-cache.test.ts"],
+      "probes": ["P-S1b", "P-S6"],
+      "human": "Par navigateur (Chrome, Firefox, Safari macOS, Safari iOS) : __recette.mark() sur la page de A, déconnexion, connexion B, Retour ×3, __recette.wasRestored(). À faire sur checkout/track ET sur /fr/eat/account, /fr/eat/orders, /fr/eat/cart, /fr/eat/account/addresses (pré-rendues statiques, sans no-store).",
+      "evidence": "Par navigateur et par page : restauré oui/non + capture ; aucune donnée de A sous B.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-S7", "block": "S", "objectives": [5],
+      "title": "Onglet en arrière-plan : durée de la fenêtre P3-L",
+      "modes": ["human", "decision"],
+      "tests": [],
+      "probes": [],
+      "human": "Onglet 1 QA-A aux Elements, 2 min en arrière-plan ; onglet 2 bascule sur B ; retour onglet 1 ; ne rien saisir.",
+      "evidence": "Observateur : sentinelGoneAfterSwitchMs (cible ≤ 2000).",
+      "failSeverity": "P2", "decision": "D-5"
+    },
+    {
+      "id": "R-S8", "block": "S", "objectives": [7],
+      "title": "Réseau transitoire (Offline puis F5)",
+      "modes": ["human"],
+      "tests": [],
+      "probes": [],
+      "human": "DevTools Offline sur pickup puis en ligne + F5 ; Offline puis retour sur le checkout.",
+      "evidence": "Aucune donnée d'un autre compte ; page correcte après F5 (résidus P2-A / P3-A acceptés D-4).",
+      "failSeverity": "P1", "decision": "D-4"
+    },
+    {
+      "id": "R-S9", "block": "S", "objectives": [7],
+      "title": "Service worker : aucune réponse de compte en cache",
+      "modes": ["auto-local", "auto-live", "human"],
+      "tests": ["tests/recette-v1/service-worker-cache.test.ts", "tests/prod14-htaccess-single-source.test.ts"],
+      "probes": ["P-S9"],
+      "human": "DevTools > Application > Cache Storage : aucune URL /api/ ni page.",
+      "evidence": "sw.js servi identique (sha256) au fichier exécuté par le test ; capture Cache Storage.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-S10", "block": "S", "objectives": [1, 5],
+      "title": "Propriété du paiement (POST /pay)",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/orders-pay-route.test.ts", "tests/security-p1-order-routes-owner-boundary.test.ts"],
+      "probes": [],
+      "human": "Console QA-B : fetch('/api/orders/<id A>/pay',{method:'POST'}).then(r=>r.status) ; QA-A sur la sienne ; Stripe Dashboard mode Test : 1 seul PI.",
+      "evidence": "B = 403 (statut seul), A = 200, 1 PI dans le Dashboard Test.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-A1", "block": "A", "objectives": [2],
+      "title": "Inscription : toujours un compte consommateur",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/recette-v1/auth-register-login.test.ts", "tests/auth-rate-limit.test.ts", "tests/email-truthfulness-hotfix.test.ts"],
+      "probes": [],
+      "human": "Le fondateur crée QA-A et QA-B par /fr/eat/auth (mots de passe neufs, jamais écrits) ; e-mail de bienvenue reçu.",
+      "evidence": "Pseudonymes affichés ; e-mail reçu (capture sans adresse).",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-A2", "block": "A", "objectives": [2],
+      "title": "Connexion : refus des comptes suspendus, en attente, sans mot de passe",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/recette-v1/auth-register-login.test.ts", "tests/magic-link.test.ts", "tests/auth-magic-unified.test.ts", "tests/auth-hydration-p0.test.ts"],
+      "probes": [],
+      "human": "Mauvais mot de passe sur QA-A : message générique, aucune indication d'existence du compte.",
+      "evidence": "Capture du message d'erreur.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-A3", "block": "A", "objectives": [2],
+      "title": "Changement de compte : la session suit l'identité signée",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/recette-v1/auth-register-login.test.ts", "tests/eatshell-account-isolation.test.ts", "tests/eat-account-page-isolation.test.ts", "tests/eat-account-edit-isolation.test.ts"],
+      "probes": [],
+      "human": "Après R-S2 : /fr/eat/account affiche le pseudonyme de B, badge panier et fidélité de B.",
+      "evidence": "Capture de l'en-tête de compte (sans e-mail).",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-A4", "block": "A", "objectives": [2],
+      "title": "Mot de passe : changement et réinitialisation",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/account-password-change.test.ts", "tests/password-reset-token-hash.test.ts"],
+      "probes": [],
+      "human": "QA-A change son mot de passe dans /fr/eat/account/password, se reconnecte.",
+      "evidence": "Reconnexion réussie avec le nouveau, échec avec l'ancien.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-C1", "block": "A", "objectives": [2],
+      "title": "Comptes QA cloisonnés (ni admin, ni restaurant)",
+      "modes": ["auto-local", "auto-live", "human"],
+      "tests": ["tests/middleware.test.ts"],
+      "probes": ["P-C1"],
+      "human": "QA-A et QA-B ouvrent /fr/admin et /fr/dashboard : refusés.",
+      "evidence": "Sonde : 3xx/404 hors session ; capture connecté.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-D1", "block": "D", "objectives": [3],
+      "title": "Listing public sans adresse ni coordonnées",
+      "modes": ["auto-local", "auto-live"],
+      "tests": ["tests/catalogue-public-location-privacy.test.ts"],
+      "probes": ["P-D1"],
+      "human": "",
+      "evidence": "Sonde : union des clés des cartes, aucune clé interdite.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-D2", "block": "D", "objectives": [3],
+      "title": "Fiche d'un établissement publié : adresse de retrait présente",
+      "modes": ["auto-local", "auto-live", "decision"],
+      "tests": ["tests/catalogue-public-location-privacy.test.ts", "tests/restaurant-fulfillment-display.test.ts"],
+      "probes": ["P-D2"],
+      "human": "Vérifier que l'adresse affichée est un lieu public (D-2).",
+      "evidence": "Sonde (--restaurant <id>) : présence oui/non, valeurs jamais affichées.",
+      "failSeverity": "P0", "decision": "D-2"
+    },
+    {
+      "id": "R-D3", "block": "D", "objectives": [3],
+      "title": "Fiche non publiée (pause) : menu servi, adresse nulle",
+      "modes": ["auto-local", "auto-live", "human"],
+      "tests": ["tests/catalogue-public-location-privacy.test.ts", "tests/restaurants-publication-guard.test.ts", "tests/restaurants-publication-approvedat.test.ts", "tests/publication-rule.test.ts"],
+      "probes": ["P-D2"],
+      "human": "QA-R met son établissement en pause, sonde --restaurant, puis reprise.",
+      "evidence": "Sonde pendant la pause : address/lat/lng absents.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-D4", "block": "D", "objectives": [3],
+      "title": "Aucun paramètre ne peut élargir le catalogue public",
+      "modes": ["auto-local"],
+      "tests": ["tests/recette-v1/catalogue-published-only.test.ts", "tests/restaurants-radius.test.ts"],
+      "probes": [],
+      "human": "",
+      "evidence": "Rapport vitest.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-D5", "block": "D", "objectives": [3],
+      "title": "Promotions publiques : établissements publiés seulement",
+      "modes": ["auto-local", "auto-live"],
+      "tests": ["tests/eat-promos-published-only.test.ts"],
+      "probes": ["P-D5"],
+      "human": "",
+      "evidence": "Sonde : aucune clé de localisation dans /api/eat/promos.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-D6", "block": "D", "objectives": [3],
+      "title": "Devis de frais : établissements publiés seulement",
+      "modes": ["auto-local"],
+      "tests": ["tests/logistics-fee-preview-route.test.ts"],
+      "requiresCommit": "e3bc0177",
+      "probes": [],
+      "human": "",
+      "evidence": "Rapport vitest sur une branche contenant e3bc0177.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-R1", "block": "D", "objectives": [3],
+      "title": "Fiche restaurant : carte, modes de retrait, allergènes",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/restaurant-fulfillment-display.test.ts", "tests/menu-get-scope.test.ts"],
+      "gap": "Aucun test n'exécute l'affichage « allergènes non renseignés » de la fiche (page client) : contrôle humain seulement.",
+      "probes": [],
+      "human": "Fiche du restaurant de recette : au moins 2 plats, prix, aucun « allergènes non renseignés », pas de carte « Sur place ».",
+      "evidence": "Capture de la fiche.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-K1", "block": "K", "objectives": [4, 7],
+      "title": "Panier A→B dans le même onglet",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/eat-cart-account-isolation.test.ts", "tests/eatshell-account-isolation.test.ts"],
+      "probes": [],
+      "human": "QA-A met 3 plats + sentinelle, se déconnecte ; QA-B même onglet ouvre /fr/eat/cart.",
+      "evidence": "Observateur : sentinelle absente ; storageKeys sans sentinelle sous B.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-K2", "block": "K", "objectives": [4],
+      "title": "Panier invité promu au paiement (et seulement là)",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/eat-cart-account-isolation.test.ts", "tests/eat-passwordless-checkout.test.ts"],
+      "probes": [],
+      "human": "Invité → Commander → connexion dans la feuille du checkout : panier conservé. Contrôle inverse par /fr/eat/auth : rien adopté.",
+      "evidence": "Deux captures du panier.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-K3", "block": "K", "objectives": [4, 7],
+      "title": "F5 sur panier, checkout, suivi",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/orders-pay-route.test.ts", "tests/eat-cart-account-isolation.test.ts"],
+      "probes": [],
+      "human": "F5 sur /fr/eat/cart, /fr/eat/checkout/<propre id> (Elements), /fr/eat/track/<propre id> ; nouveau « Payer » sans saisie.",
+      "evidence": "Panier conservé ; même PI (Dashboard Test : 1 PI).",
+      "failSeverity": "P2"
+    },
+    {
+      "id": "R-K4", "block": "K", "objectives": [7],
+      "title": "Retour SPA après bascule",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/security-p1-pages-executed.test.ts"],
+      "probes": [],
+      "human": "Après bascule A→B, retour SPA (router.back) sur une page de A : lecture neuve sous B en 403.",
+      "evidence": "Observateur : GET en 403 après la bascule.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-K5", "block": "K", "objectives": [7],
+      "title": "Stockage navigateur par propriétaire",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/recette-v1/web-storage-inventory.test.ts", "tests/eat-addresses-account-isolation.test.ts", "tests/eat-favorites-account-isolation.test.ts", "tests/eat-geolocation-account-isolation.test.ts"],
+      "probes": [],
+      "human": "Sous B après A dans le même profil : __recette.storageKeys().",
+      "evidence": "Aucune clé hors inventaire ; aucune valeur contenant une sentinelle de A (résidus acceptés : recherches récentes, dernière réservation).",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-O1", "block": "O", "objectives": [4],
+      "title": "Commande sans paiement, arrêt aux Elements",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/p1-p10/p1-reference-click-collect.test.ts", "tests/order-pickup-only.test.ts", "tests/orders-cash-refusal.test.ts", "tests/eat-cart-card-only.test.ts"],
+      "probes": [],
+      "human": "QA-A : 3 plats + sentinelle → Retrait → Commander → « Payer » → Elements affichés → STOP, rien saisi.",
+      "evidence": "POST /api/orders 201, POST /pay 200 (réponse jamais ouverte), commande awaiting_payment.",
+      "failSeverity": "PRE"
+    },
+    {
+      "id": "R-O2", "block": "O", "objectives": [4],
+      "title": "Prix recalculés côté serveur",
+      "modes": ["auto-local"],
+      "tests": ["tests/orders-server-repricing.test.ts"],
+      "probes": [],
+      "human": "",
+      "evidence": "Rapport vitest.",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-O3", "block": "O", "objectives": [4],
+      "title": "Refus à la création : horaires, retrait désactivé, Connect inactif",
+      "modes": ["auto-local"],
+      "tests": ["tests/recette-v1/order-hours-gate.test.ts", "tests/order-pickup-only.test.ts", "tests/connect-gate.test.ts"],
+      "probes": [],
+      "human": "",
+      "evidence": "Rapport vitest (409 closed avec prochaine ouverture ; 24 h/24 si aucun horaire).",
+      "failSeverity": "PRE"
+    },
+    {
+      "id": "R-T1", "block": "T", "objectives": [5],
+      "title": "Stripe TEST : un seul PaymentIntent par commande",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/orders-pay-route.test.ts", "tests/orders-pay-courier-withhold.test.ts"],
+      "probes": [],
+      "human": "Après R-O1 et R-P2 : Dashboard Stripe en mode Test, 1 PI requires_payment_method pour la commande.",
+      "evidence": "Capture du Dashboard (mode Test visible).",
+      "failSeverity": "P2"
+    },
+    {
+      "id": "R-T2", "block": "T", "objectives": [5],
+      "title": "Stripe TEST : le webhook est la seule source du « payé »",
+      "modes": ["auto-local"],
+      "tests": ["tests/p1-p10/p1-reference-click-collect.test.ts", "tests/ghost-orders.test.ts", "tests/webhook-money-guards.test.ts", "tests/payment-proof.test.ts"],
+      "probes": [],
+      "human": "",
+      "evidence": "Rapport vitest (awaiting_payment hors machine d'états ; succeeded → received).",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-T3", "block": "T", "objectives": [5],
+      "title": "Stripe TEST : signature du webhook vérifiée",
+      "modes": ["auto-local"],
+      "tests": ["tests/webhook-refund-signature.test.ts", "tests/claims-closure-webhook.test.ts"],
+      "probes": [],
+      "human": "",
+      "evidence": "Rapport vitest (vraie vérification de signature stripe-node).",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-T4", "block": "T", "objectives": [5],
+      "title": "Clés de la staging en mode TEST",
+      "modes": ["human"],
+      "tests": [],
+      "probes": [],
+      "human": "Au stade Elements : __recette.stripeMode() doit répondre TEST. Le fondateur confirme côté serveur le préfixe de la clé secrète sans l'afficher (voir RAPPORT §4).",
+      "evidence": "Sortie de stripeMode() + confirmation du fondateur (préfixe seulement).",
+      "failSeverity": "PRE"
+    },
+    {
+      "id": "R-T5", "block": "T", "objectives": [5, 6],
+      "title": "Option C de D-1 : paiement par carte de test Stripe",
+      "modes": ["human", "decision"],
+      "tests": [],
+      "probes": [],
+      "human": "Seulement si D-1 = C et R-T4 PASS : carte de test publiée par Stripe, jamais une vraie carte.",
+      "evidence": "Commande passée en received dans l'app ; charge visible en mode Test uniquement.",
+      "failSeverity": "PRE", "decision": "D-1"
+    },
+    {
+      "id": "R-P1", "block": "P", "objectives": [4],
+      "title": "Commande impayée invisible (historique client, écran restaurant)",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/recette-v1/unpaid-order-visibility.test.ts", "tests/orders-feed-mask.test.ts", "tests/eat-orders-account-isolation.test.ts"],
+      "probes": [],
+      "human": "La commande de R-O1 n'apparaît ni dans /fr/eat/orders (QA-A) ni dans /fr/orders (QA-R) ; /fr/eat/track/<id> affiche « en attente de paiement ».",
+      "evidence": "Deux captures + écran de suivi.",
+      "failSeverity": "P1"
+    },
+    {
+      "id": "R-P2", "block": "P", "objectives": [4, 5],
+      "title": "Reprise du paiement : même PaymentIntent",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/orders-pay-route.test.ts"],
+      "probes": [],
+      "human": "QA-A rouvre son checkout → « Payer » → Elements → STOP.",
+      "evidence": "Dashboard Test : toujours 1 PI.",
+      "failSeverity": "P2"
+    },
+    {
+      "id": "R-P3", "block": "P", "objectives": [4, 5],
+      "title": "Expiration à J+1 : la commande n'est plus payable",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/orders-pay-route.test.ts", "tests/ghost-orders.test.ts", "tests/reconcile-ghost-orders-route.test.ts"],
+      "probes": [],
+      "human": "J+1 : QA-R ouvre /fr/orders (expiration paresseuse) ; QA-A ouvre le suivi puis « Payer ».",
+      "evidence": "Suivi « expirée » ; POST /pay 409 order_expired (statut seul).",
+      "failSeverity": "P0"
+    },
+    {
+      "id": "R-F1", "block": "F", "objectives": [6],
+      "title": "Retrait : QR grisé, actif, retiré",
+      "modes": ["auto-local", "human", "decision"],
+      "tests": ["tests/order-pickup-only.test.ts", "tests/order-status-pickup-guard.test.ts", "tests/security-p1-pages-executed.test.ts", "tests/email-order-status.test.ts"],
+      "probes": [],
+      "human": "Commande payée (D-1 B ou C) : QA-R passe Prête puis Remise ; QA-A ouvre pickup à chaque état.",
+      "evidence": "3 captures (received/preparing, ready, delivered) ; e-mails de statut reçus.",
+      "failSeverity": "P1", "decision": "D-1"
+    },
+    {
+      "id": "R-F2", "block": "F", "objectives": [6],
+      "title": "Avis : page inerte, rien enregistré",
+      "modes": ["auto-local", "human"],
+      "tests": ["tests/security-p1-pages-executed.test.ts", "tests/eat-order-aux-account-scope.test.ts"],
+      "probes": [],
+      "human": "QA-A ouvre /fr/eat/order/<id>/rate (URL directe), note, « Envoyer ».",
+      "evidence": "Observateur : aucune requête POST émise ; écran « Merci ».",
+      "failSeverity": "P2"
+    },
+    {
+      "id": "R-F3", "block": "F", "objectives": [6],
+      "title": "Assistance : réclamations fermées, liens mailto",
+      "modes": ["auto-local", "auto-live", "human"],
+      "tests": ["tests/claims-dprime-l1-flags.test.ts", "tests/claims-route-auth.test.ts", "tests/claims-routes.test.ts"],
+      "probes": ["P-F3"],
+      "human": "QA-A ouvre /fr/eat/order/<id>/help depuis le suivi, explore les 3 motifs.",
+      "evidence": "Sonde : GET /api/claims → enabled:false ; liens mailto avec la référence ; boîte support lue (P0-11).",
+      "failSeverity": "P1"
+    }
+  ]
+}
