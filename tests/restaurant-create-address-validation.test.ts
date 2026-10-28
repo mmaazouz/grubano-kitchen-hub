@@ -55,7 +55,7 @@ beforeEach(() => {
   geocodeMock.mockResolvedValue({ status: 'ok', coords: { latitude: 43.94, longitude: 4.54 } })
 })
 
-const VALID = { name: 'Chez Nous', city: 'Fournès', address: '4 chemin des Oliviers' }
+const VALID = { name: 'Chez Nous', city: 'Fournès', address: '1 rue des Exemples' }
 
 describe('POST /api/restaurants — numeric city refused at CREATION (rehearsal trap)', () => {
   it('refuses the exact rehearsal inversion: city="30210" → 400 invalid_city, nothing written', async () => {
@@ -116,7 +116,7 @@ describe('POST /api/restaurants — postal code gate at CREATION', () => {
     asPartner()
     const res = await create({ ...VALID, postalCode: ' 30210 ' })
     expect(res.status).toBe(201)
-    expect(geocodeMock).toHaveBeenCalledWith('4 chemin des Oliviers', 'Fournès', '30210')
+    expect(geocodeMock).toHaveBeenCalledWith('1 rue des Exemples', 'Fournès', '30210')
     expect(db.restaurant.create).toHaveBeenCalledTimes(1)
   })
 
@@ -124,7 +124,7 @@ describe('POST /api/restaurants — postal code gate at CREATION', () => {
     asPartner()
     const res = await create(VALID)
     expect(res.status).toBe(201)
-    expect(geocodeMock).toHaveBeenCalledWith('4 chemin des Oliviers', 'Fournès', undefined)
+    expect(geocodeMock).toHaveBeenCalledWith('1 rue des Exemples', 'Fournès', undefined)
     expect(db.restaurant.create).toHaveBeenCalledTimes(1)
   })
 })

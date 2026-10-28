@@ -49,7 +49,7 @@ const PAID_TICKET = {
     { name: 'Tiramisu', unitPrice: 6.5, quantity: 1 },
   ],
   restaurant: {
-    name: 'Gnocchi Bar', address: '12 rue des Antiquaires', city: 'Orange',
+    name: 'Gnocchi Bar', address: '2 rue des Exemples', city: 'Orange',
     operator: { officialName: null },
   },
   restaurantTable: { name: 'T4' },
@@ -172,7 +172,7 @@ describe('AR — contenu du document (modèle COMPLET, libellés compris)', () =
     lines: PAID_TICKET.items,
     sessionCode: reservationCode('resv1'),
     restaurantName: 'Gnocchi Bar', officialName: null,
-    address: '12 rue des Antiquaires', city: 'Orange', tableName: 'T4',
+    address: '2 rue des Exemples', city: 'Orange', tableName: 'T4',
     editedAt: new Date('2026-08-09T10:00:00Z'),
   })
 
@@ -262,7 +262,7 @@ describe('AR — rendu pdf-lib réel (métadonnées, pagination, octets)', () =>
     paidAt: new Date('2026-08-08T19:47:00Z'), amountPaid: 34.5, subtotal: 30.5,
     currency: 'eur', lines: PAID_TICKET.items, sessionCode: '#A3F2',
     restaurantName: 'Gnocchi Bar', officialName: null,
-    address: '12 rue des Antiquaires', city: 'Orange', tableName: 'T4',
+    address: '2 rue des Exemples', city: 'Orange', tableName: 'T4',
     editedAt: new Date('2026-08-09T10:00:00Z'),
   })
 
