@@ -160,14 +160,23 @@ export async function GET(
         select: { id: true, creatorDishId: true, message: true, suggestedDiscountPct: true, endDate: true },
       })
       if (camps.length > 0) {
+        // PRIVACY — participants are PUBLISHED establishments only (the same rule as
+        // `servedAt` below and the public promos feed): an establishment under admin
+        // review, paused or archived is not named on a public page.
         const promos = await prisma.promotion.findMany({
-          where:  { campaignId: { in: camps.map(c => c.id) }, active: true },
-          select: { campaignId: true, brand: { select: { restaurant: { select: { id: true, name: true, city: true } } } } },
+          where:  {
+            campaignId: { in: camps.map(c => c.id) }, active: true,
+            brand: { restaurant: { isActive: true, archivedAt: null } },
+          },
+          select: {
+            campaignId: true,
+            brand: { select: { restaurant: { select: { id: true, name: true, city: true, isActive: true, archivedAt: true } } } },
+          },
         })
         const partByCampaign = new Map<string, Array<{ id: string; name: string; city: string }>>()
         for (const p of promos) {
           const r = p.brand?.restaurant
-          if (!p.campaignId || !r) continue
+          if (!p.campaignId || !r || !isPubliclyListed(r)) continue
           const list = partByCampaign.get(p.campaignId) ?? []
           if (!list.some(x => x.id === r.id)) list.push({ id: r.id, name: r.name, city: r.city })
           partByCampaign.set(p.campaignId, list)
