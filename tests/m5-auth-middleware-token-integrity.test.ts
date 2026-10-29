@@ -12,10 +12,9 @@ import { encode } from 'next-auth/jwt'
 //   • the role carried by a genuine cookie is enforced (consumer on /admin or /dashboard → sent home);
 //   • `Authorization: Bearer <jwe>` is an alternate carrier of the SAME sealed token — it cannot carry
 //     a forged one either;
-//   • the one known soft spot of 4.24.14 is PINNED: a Bearer value that is not valid percent-encoding
-//     makes `getToken` throw `URIError` (decodeURIComponent runs outside its try/catch), i.e. a 500 for
-//     THAT request only — no bypass, no other request affected. The pin flips when next-auth ≥ 4.24.15
-//     lands, which is the signal to delete it.
+//   • a Bearer value that is not valid percent-encoding is just « no token » → /login. Under 4.24.14
+//     `getToken` threw `URIError` there (decodeURIComponent ran outside its try/catch: a 500 for that
+//     request); 4.24.15 catches it and returns null. This case guards the version the lockfile pins.
 // Only next-intl's handler is replaced (a marker response), exactly as tests/middleware.test.ts does.
 
 vi.mock('next-intl/middleware', () => ({
@@ -135,9 +134,11 @@ describe('Authorization: Bearer — an alternate carrier of the SAME sealed toke
     expect(res.status).toBe(307)
     expect(redirectedTo(res)).not.toMatch(/\/admin|\/login/)
   })
-  it('PIN (next-auth 4.24.14) — a Bearer value that is not valid percent-encoding makes getToken throw URIError (500 for that request, no bypass)', async () => {
-    // decodeURIComponent("%E0%A4%A") runs before the try/catch in next-auth/jwt getToken.
-    await expect(middleware(withBearer('/fr/account', '%E0%A4%A'))).rejects.toBeInstanceOf(URIError)
+  it('a Bearer value that is not valid percent-encoding is « no token » → /login, never a 500 (next-auth ≥ 4.24.15)', async () => {
+    // 4.24.14 threw URIError here: decodeURIComponent("%E0%A4%A") ran before getToken's try/catch.
+    const res = await middleware(withBearer('/fr/account', '%E0%A4%A'))
+    expect(res.status).toBe(307)
+    expect(redirectedTo(res)).toBe('/fr/login')
   })
 })
 
