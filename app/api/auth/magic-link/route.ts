@@ -145,11 +145,19 @@ export async function POST(req: NextRequest) {
     if (!email) return NextResponse.json(GENERIC)
 
     const operator = await prisma.operator
-      .findUnique({ where: { email }, select: { id: true, name: true, status: true } })
+      .findUnique({ where: { email }, select: { id: true, name: true, status: true, email: true } })
       .catch((e) => { console.error('[magic-link] db lookup failed:', e instanceof Error ? e.message : e); return null })
 
     // Only an ACTIVE account gets a usable link. Everything else → generic (no leak).
     if (operator && operator.status === 'active') {
+      // THE RECIPIENT IS THE ADDRESS ON FILE, NEVER THE ONE TYPED. The lookup above runs on a
+      // `utf8mb4_unicode_ci` column: the database matches case- AND accent-variants of the stored
+      // address (`jean@éxample.invalid` finds the row `jean@example.invalid`). The typed string may
+      // therefore name a mailbox that is NOT the account's — sending the sign-in link (and the login
+      // code) there would hand the account to whoever controls that variant domain, with no password.
+      // `operator.email` is the address the account proved it owns; the typed string decides nothing
+      // past the lookup. Same rule as /api/auth/forgot-password (`to: operator.email`).
+      const recipient = operator.email
       try {
         const { token, hash, expiry } = createMagicLinkToken(operator.id)
         await prisma.operator.update({
@@ -163,7 +171,7 @@ export async function POST(req: NextRequest) {
         let otpCode: string | null = null
         if (isEmailOtpEnabled()) {
           try {
-            const issued = await issueEmailOtp(email, 'login')
+            const issued = await issueEmailOtp(recipient, 'login')
             if (issued.ok) otpCode = issued.code
           } catch (e) {
             console.error('[magic-link] otp issue non-fatal:', e instanceof Error ? e.message : e)
@@ -171,10 +179,10 @@ export async function POST(req: NextRequest) {
         }
         const link = `${baseUrl(req)}/${locale}/${callbackPath}?token=${encodeURIComponent(token)}`
         if (process.env.SMTP_PASS) {
-          await sendMagicEmail(operator.name, email, link, otpCode)
+          await sendMagicEmail(operator.name, recipient, link, otpCode)
         } else {
           // No SMTP secret (e.g. staging) → log the link so a dev can still test.
-          console.error('[magic-link] SMTP_PASS missing — link NOT emailed for', maskEmail(email))
+          console.error('[magic-link] SMTP_PASS missing — link NOT emailed for', maskEmail(recipient))
         }
       } catch (e) {
         // Unmigrated column / mail failure → stay generic, never 500.
