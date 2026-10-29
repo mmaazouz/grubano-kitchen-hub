@@ -18,11 +18,18 @@ type ReviewRow = {
   text: string | null
   tags: unknown
   createdAt: Date
-  operator: { name: string | null }
+  operator: { name: string | null; email: string | null }
 }
 
 function publicReview(r: ReviewRow) {
-  const first = (r.operator?.name ?? '').trim().split(/\s+/)[0] || null
+  // An account provisioned at checkout is NAMED after the local part of its e-mail
+  // (lib/consumer-signup.ts) — that is part of the customer's address, not a first name. Such a
+  // name, or anything that still looks like an address, is never published (the page shows
+  // « anonyme »). The e-mail is read here only to compare; it is never serialised.
+  const name = (r.operator?.name ?? '').trim()
+  const localPart = (r.operator?.email ?? '').split('@')[0].trim().toLowerCase()
+  const derivedFromEmail = name.includes('@') || (localPart !== '' && name.toLowerCase() === localPart)
+  const first = derivedFromEmail ? null : name.split(/\s+/)[0] || null
   return {
     id: r.id,
     rating: r.rating,
@@ -35,7 +42,7 @@ function publicReview(r: ReviewRow) {
 
 const SELECT = {
   id: true, rating: true, text: true, tags: true, createdAt: true,
-  operator: { select: { name: true } },
+  operator: { select: { name: true, email: true } },
 } as const
 
 export async function GET(_req: Request, { params }: { params: { id: string } }) {
