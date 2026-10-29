@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import nodemailer from 'nodemailer'
 import { z } from 'zod'
 import { resolveEstablishmentScope } from '@/lib/establishment-scope'
+import { esc } from '@/lib/claim-email-shell'
 
 export const dynamic = 'force-dynamic'
 
@@ -94,7 +95,7 @@ export async function POST(req: Request) {
     // Send order email if supplier has email
     if (supplier.email && process.env.SMTP_PASS) {
       const itemsHtml = items
-        .map(i => `<tr><td style="padding:4px 8px">${i.name}</td><td style="padding:4px 8px;text-align:right">${i.quantity} ${i.unit}</td><td style="padding:4px 8px;text-align:right">€${(i.price * i.quantity).toFixed(2)}</td></tr>`)
+        .map(i => `<tr><td style="padding:4px 8px">${esc(i.name)}</td><td style="padding:4px 8px;text-align:right">${i.quantity} ${esc(i.unit)}</td><td style="padding:4px 8px;text-align:right">€${(i.price * i.quantity).toFixed(2)}</td></tr>`)
         .join('')
 
       await transporter.sendMail({
@@ -121,7 +122,7 @@ export async function POST(req: Request) {
             </tfoot>
           </table>
           <p style="font-family:sans-serif;color:#666;font-size:12px;margin-top:16px">
-            Livraison estimée sous ${supplier.leadTime}.<br>
+            Livraison estimée sous ${esc(supplier.leadTime)}.<br>
             Référence commande : ${order.id}<br><br>
             L'équipe Grubano
           </p>

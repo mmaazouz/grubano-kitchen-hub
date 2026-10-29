@@ -47,6 +47,12 @@ export async function POST(req: Request) {
   if (!scope.ok) {
     return NextResponse.json({ error: scope.error }, { status: scope.status })
   }
+  // A supplier's e-mail is where POST /api/suppliers/orders sends a Grubano-signed purchase order.
+  // Letting any restaurateur choose it made the directory a mail relay under the brand. No page
+  // creates suppliers, so the shared directory is admin-curated (Mission 5 audit).
+  if (scope.role !== 'admin') {
+    return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  }
   try {
     const body = await req.json()
     const data = createSchema.parse(body)
