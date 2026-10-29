@@ -443,8 +443,9 @@ describe("P1 — points fidélité au passage 'delivered'", () => {
     // the SAME write stamps the anchor, so a pickup customer can date their 48 hours exactly like a
     // delivery one. One write, both fields — never a second update.
     expect(db.order.update).toHaveBeenCalledTimes(1)
+    // AUDIT M5 (2026-10-29): the write is a compare-and-set on the status that was read.
     expect(db.order.update).toHaveBeenCalledWith({
-      where: { id: 'order1' },
+      where: { id: 'order1', status: 'ready' },
       data:  { status: 'delivered', deliveredAt: expect.any(Date) },
     })
   })
@@ -470,7 +471,7 @@ describe("P1 — points fidélité au passage 'delivered'", () => {
     // D′ L6 — and no prorata replay before the earn exists: the whole block is behind 'delivered'.
     // The write of an intermediate step carries the status alone — no anchor before the hand-off.
     expect(db.refund.findMany).not.toHaveBeenCalled()
-    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'order1' }, data: { status: 'ready' } })
+    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'order1', status: 'preparing' }, data: { status: 'ready' } })
   })
 
   it("[PASS-ACTUEL] best-effort : un échec fidélité ne bloque jamais la transition 'delivered'", async () => {

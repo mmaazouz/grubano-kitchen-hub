@@ -156,7 +156,8 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     expect(await res.json()).toMatchObject({ orderId: 'o1', status: 'picked_up' })
     // D′ L6 — the courier hand-off writes the status and NOTHING else: the deep equality below already
     // forbids a deliveredAt key, and the explicit key list says so out loud.
-    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { status: 'picked_up' } })
+    // AUDIT M5 (2026-10-29): the write is a compare-and-set on the status that was read ('ready').
+    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'o1', status: 'ready' }, data: { status: 'picked_up' } })
     expect(Object.keys((db.order.update.mock.calls[0][0] as { data: Record<string, unknown> }).data)).toEqual(['status'])
   })
 
@@ -188,7 +189,7 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     // anchor is a real Date, and there is exactly ONE write — an anchor posted by a second update could
     // fail on its own and leave a delivered order with no datable claim window.
     expect(db.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+      where: { id: 'o1', status: 'ready' }, // AUDIT M5: compare-and-set on the status that was read
       data:  { status: 'delivered', deliveredAt: expect.any(Date) },
     })
     expect(db.order.update).toHaveBeenCalledTimes(1)
@@ -223,7 +224,7 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     // the only kind of row that can reach the write carrying a non-null anchor — one repaired by hand.
     db.order.findUnique.mockResolvedValue(deliveryOrder({ status: 'picked_up', deliveredAt: new Date('2026-07-20T18:00:00Z') }))
     expect((await patchStatus('o1', { status: 'delivered' })).status).toBe(200)
-    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { status: 'delivered' } })
+    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'o1', status: 'picked_up' }, data: { status: 'delivered' } })
     expect(Object.keys((db.order.update.mock.calls[0][0] as { data: Record<string, unknown> }).data)).toEqual(['status'])
   })
 

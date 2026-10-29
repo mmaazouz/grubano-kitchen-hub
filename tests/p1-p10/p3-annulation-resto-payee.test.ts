@@ -177,8 +177,9 @@ describe('P3 — annulation resto d’une commande PAYÉE (PATCH /api/orders/[id
     const res = await patch('o1', { status: 'cancelled' })
     expect(res.status).toBe(200)
     expect(db.order.update).toHaveBeenCalledTimes(1)
+    // AUDIT M5 (2026-10-29): compare-and-set on the status that was read ('received').
     expect(db.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+      where: { id: 'o1', status: 'received' },
       data:  { status: 'cancelled' },
     })
     expect(db.$transaction).toHaveBeenCalledTimes(1) // atomicité annulation+demande

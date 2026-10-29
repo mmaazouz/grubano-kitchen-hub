@@ -16,6 +16,7 @@ import { claimsSurfaceOpen, claimNoticeGate } from '@/lib/claim-flags'
 import { sendOrderCancelledPaidEmail, sendOrderCancelledPaidOffEmail } from '@/lib/claim-emails'
 import { sendAdminPaidCancellationAlert, sendAdminMoneyReviewAlert } from '@/lib/admin-alerts'
 import { z } from 'zod'
+import { Prisma } from '@prisma/client'
 
 // ── Valid status machine ──────────────────────────────────────────────────────
 //   received → preparing → ready → picked_up → delivered
@@ -163,10 +164,22 @@ export async function PATCH(
     const paidCancellation = paidCancelled && claimsOn && claimAmountCents > 0
     let systemClaim: Awaited<ReturnType<typeof createSystemClaim>> | null = null
     let updated
+    // ── AUDIT M5 (2026-10-29) — the write is a COMPARE-AND-SET on the status that was READ ──────
+    // The transition table above was judged against `order.status` as read a few awaits ago. Keyed
+    // on the id alone, the write landed whatever the row carried by then: two requests reading the
+    // same snapshot (double-click « Remise au client », two devices, delivered racing cancelled) both
+    // passed the table, both wrote, and both ran the loyalty earn below — the earn guard is a
+    // findFirst both also pass, and LoyaltyTransaction has no unique on (orderId, type). Prisma 5
+    // accepts non-unique fields in `update.where` (extendedWhereUnique, GA): the row must STILL be in
+    // the status that was judged, or the update matches nothing → P2025 → 409 to the loser, which
+    // then never reaches the earn, the claim, the e-mails or the alert. Inside the cancellation
+    // transaction the same P2025 rolls the system claim back with it.
+    const transitionWhere = { id: params.id, status: order.status }
+    try {
     if (paidCancellation) {
       updated = await prisma.$transaction(async (tx) => {
         const u = await tx.order.update({
-          where: { id: params.id },
+          where: transitionWhere,
           data:  { status: newStatus, ...deliveredAtWrite },
         })
         systemClaim = await createSystemClaim({
@@ -194,9 +207,18 @@ export async function PATCH(
       }
     } else {
       updated = await prisma.order.update({
-        where: { id: params.id },
+        where: transitionWhere,
         data:  { status: newStatus, ...deliveredAtWrite },
       })
+    }
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        return NextResponse.json(
+          { error: 'La commande a changé d’état entre-temps — rafraîchissez la liste.', code: 'stale_transition' },
+          { status: 409 },
+        )
+      }
+      throw err
     }
 
     // When order is delivered: credit loyalty points to the consumer.
