@@ -37,6 +37,11 @@ const CSP_REPORT_ONLY = [
 const nextConfig = {
   output: 'standalone',
 
+  // No page renders next/image. Left on, /_next/image (no sharp in the standalone build) falls back
+  // to the original bytes and caches a copy per url/w/q/Accept key — anonymous, unbounded disk writes
+  // on a quota the production site shares. Unoptimized ⇒ the route answers 404 (Mission 5 audit).
+  images: { unoptimized: true },
+
   experimental: {
     serverComponentsExternalPackages: ['@prisma/client'],
     // P0 OPERATIONAL (2026-09-05): enables instrumentation.ts → register(), which starts
