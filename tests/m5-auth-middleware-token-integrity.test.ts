@@ -81,9 +81,13 @@ describe('forged or damaged cookies — refused with a redirect to /login, never
     expect(res.status).toBe(307)
     expect(redirectedTo(res)).toBe('/fr/login')
   })
-  it('a genuine admin cookie whose ciphertext was altered by one character → /login', async () => {
-    const last = adminJwe[adminJwe.length - 1]
-    const altered = adminJwe.slice(0, -1) + (last === 'A' ? 'B' : 'A')
+  it('a genuine admin cookie whose authentication tag was altered by one character → /login', async () => {
+    // Alter the FIRST character of the GCM tag (last segment), where all 6 bits are significant. The
+    // LAST character only carries 2 bits of the 128-bit tag (the rest is base64url padding): swapping it
+    // re-encodes the same bytes 1 time in 4, which left the token valid and made this case flaky.
+    const tagStart = adminJwe.lastIndexOf('.') + 1
+    const c = adminJwe[tagStart]
+    const altered = adminJwe.slice(0, tagStart) + (c === 'A' ? 'B' : 'A') + adminJwe.slice(tagStart + 1)
     const res = await middleware(withCookie('/fr/admin', altered))
     expect(res.status).toBe(307)
     expect(redirectedTo(res)).toBe('/fr/login')
