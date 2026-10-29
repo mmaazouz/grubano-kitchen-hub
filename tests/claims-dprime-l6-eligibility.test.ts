@@ -108,7 +108,7 @@ describe('D′ L6 — the ONE eligibility list (spec v2 §7.1)', () => {
 const { getTokenMock, db } = vi.hoisted(() => ({
   getTokenMock: vi.fn(),
   db: {
-    order:              { findUnique: vi.fn(), update: vi.fn() },
+    order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     operator:           { findUnique: vi.fn() },
     restaurant:         { findUnique: vi.fn() },
     refund:             { findMany: vi.fn(), aggregate: vi.fn() },
@@ -149,7 +149,7 @@ const patch = (status: string) => patchStatus(
   { params: { id: 'order1' } },
 )
 /** The `data` object of the one status write. */
-const writeData = () => (db.order.update.mock.calls[0]?.[0] as { data: Record<string, unknown> } | undefined)?.data
+const writeData = () => (db.order.updateMany.mock.calls[0]?.[0] as { data: Record<string, unknown> } | undefined)?.data
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -159,7 +159,8 @@ beforeEach(() => {
     pointsEarned: 0, pointsRedeemed: 0, total: 14.1, paymentStatus: 'paid', deliveredAt: null,
     stripePaymentIntentId: 'pi_1',
   })
-  db.order.update.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ id: 'order1', ...args.data, updatedAt: new Date(0) }))
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.operator.findUnique.mockResolvedValue({ email: 'buyer@example.com', name: 'Buyer' })
   db.restaurant.findUnique.mockResolvedValue({ name: 'Chez Test' })
   db.refund.findMany.mockResolvedValue([])
@@ -178,7 +179,7 @@ describe('D′ L6 — deliveredAt is written by the transition, once', () => {
   it('⭐ a normal transition to delivered stamps the anchor IN THE SAME WRITE as the status', async () => {
     const res = await patch('delivered')
     expect(res.status).toBe(200)
-    expect(db.order.update, 'one write, never a second update').toHaveBeenCalledTimes(1)
+    expect(db.order.updateMany, 'one write, never a second update').toHaveBeenCalledTimes(1)
     const data = writeData()!
     expect(Object.keys(data).sort()).toEqual(['deliveredAt', 'status'])
     expect(data.status).toBe('delivered')
@@ -201,7 +202,7 @@ describe('D′ L6 — deliveredAt is written by the transition, once', () => {
     // (`ready → picked_up` is excluded on purpose: for a click-&-collect order the route refuses it with a
     // 422 of its own — a different rule, tested elsewhere — and it would prove nothing about the anchor.)
     for (const [from, to] of [['received', 'preparing'], ['preparing', 'ready'], ['ready', 'cancelled']] as const) {
-      db.order.update.mockClear()
+      db.order.updateMany.mockClear()
       db.order.findUnique.mockResolvedValue({
         id: 'order1', status: from, restaurantId: 'rest1', consumerId: 'op1',
         pointsEarned: 0, pointsRedeemed: 0, total: 14.1, paymentStatus: 'pending', deliveredAt: null,
@@ -221,6 +222,7 @@ describe('D′ L6 — deliveredAt is written by the transition, once', () => {
     })
     const res = await patch('delivered')
     expect(res.status).toBe(422)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 

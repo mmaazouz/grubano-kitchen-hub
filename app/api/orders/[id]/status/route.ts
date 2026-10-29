@@ -16,6 +16,7 @@ import { claimsSurfaceOpen, claimNoticeGate } from '@/lib/claim-flags'
 import { sendOrderCancelledPaidEmail, sendOrderCancelledPaidOffEmail } from '@/lib/claim-emails'
 import { sendAdminPaidCancellationAlert, sendAdminMoneyReviewAlert } from '@/lib/admin-alerts'
 import { z } from 'zod'
+import { Prisma } from '@prisma/client'
 
 // ── Valid status machine ──────────────────────────────────────────────────────
 //   received → preparing → ready → picked_up → delivered
@@ -163,12 +164,29 @@ export async function PATCH(
     const paidCancellation = paidCancelled && claimsOn && claimAmountCents > 0
     let systemClaim: Awaited<ReturnType<typeof createSystemClaim>> | null = null
     let updated
+    // ── AUDIT M5 (2026-10-29) — the write is an ATOMIC COMPARE-AND-SET on the status that was READ ──
+    // The transition table above was judged against `order.status` as read a few awaits ago. Keyed
+    // on the id alone, the write landed whatever the row carried by then: two requests reading the
+    // same snapshot (double-click « Remise au client », two devices, delivered racing cancelled) both
+    // passed the table, both wrote, and both ran the loyalty earn below — the earn guard is a
+    // findFirst both also pass, and LoyaltyTransaction has no unique on (orderId, type).
+    // WHY updateMany AND NOT update({ where: { id, status } }): MySQL has no UPDATE … RETURNING, so
+    // Prisma 5.22 runs `update` as « pre-read the matching id, UPDATE … WHERE id IN (…) AND status = ?,
+    // read back » and DISCARDS the affected-row count — P2025 only fires when the pre-read misses. A
+    // loser whose pre-read precedes the winner's COMMIT gets its stale row back, no error, and goes on
+    // to the earn. `updateMany` is ONE statement whose count is the rows InnoDB changed while holding
+    // the row lock: exactly one concurrent request sees count === 1; the other answers 409 and never
+    // reaches the earn, the claim, the e-mails or the alert (same pattern as lib/claims.ts).
+    const transitionWhere = { id: params.id, status: order.status }
+    const transitionData  = { status: newStatus, ...deliveredAtWrite }
+    const readTransitioned = async (db: Prisma.TransactionClient) => {
+      const row = await db.order.findUnique({ where: { id: params.id }, select: { updatedAt: true } })
+      return { id: params.id, status: newStatus, updatedAt: row?.updatedAt ?? new Date() }
+    }
     if (paidCancellation) {
       updated = await prisma.$transaction(async (tx) => {
-        const u = await tx.order.update({
-          where: { id: params.id },
-          data:  { status: newStatus, ...deliveredAtWrite },
-        })
+        const cas = await tx.order.updateMany({ where: transitionWhere, data: transitionData })
+        if (cas.count !== 1) return null
         systemClaim = await createSystemClaim({
           orderId:              order.id,
           consumerId:           order.consumerId,
@@ -182,7 +200,7 @@ export async function PATCH(
           description:          `Annulation par le restaurant d'une commande payée (${orderRef(order.id)}).`,
           tx,
         })
-        return u
+        return readTransitioned(tx)
       })
       // Revue : le cas P2002 (réclamation déjà active) est TRACÉ — la question de
       // l'argent est déjà portée par la réclamation existante, aucune demande
@@ -193,10 +211,14 @@ export async function PATCH(
         )
       }
     } else {
-      updated = await prisma.order.update({
-        where: { id: params.id },
-        data:  { status: newStatus, ...deliveredAtWrite },
-      })
+      const cas = await prisma.order.updateMany({ where: transitionWhere, data: transitionData })
+      updated = cas.count === 1 ? await readTransitioned(prisma) : null
+    }
+    if (updated === null) {
+      return NextResponse.json(
+        { error: 'La commande a changé d’état entre-temps — rafraîchissez la liste.', code: 'stale_transition' },
+        { status: 409 },
+      )
     }
 
     // When order is delivered: credit loyalty points to the consumer.

@@ -123,8 +123,8 @@ beforeEach(() => {
     ok: true, operatorId: 'op1', role: 'restaurant', ownedIds: ['r1'], restaurantId: 'r1',
   })
   db.order.findUnique.mockResolvedValue(deliveryOrder())
-  db.order.update.mockImplementation(({ data }: { data: { status: string; deliveredAt?: Date } }) =>
-    Promise.resolve({ id: 'o1', status: data.status, updatedAt: new Date('2026-07-27T10:00:00Z') }))
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.loyaltyTransaction.findFirst.mockResolvedValue(null)
   // D′ L6 — an order with NO known refund: the prorata replay reads both sources, proves nothing was
   // refunded and leaves the earn whole. That is the no-op path, not a failure path.
@@ -156,8 +156,9 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     expect(await res.json()).toMatchObject({ orderId: 'o1', status: 'picked_up' })
     // D′ L6 — the courier hand-off writes the status and NOTHING else: the deep equality below already
     // forbids a deliveredAt key, and the explicit key list says so out loud.
-    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { status: 'picked_up' } })
-    expect(Object.keys((db.order.update.mock.calls[0][0] as { data: Record<string, unknown> }).data)).toEqual(['status'])
+    // AUDIT M5 (2026-10-29): the write is a compare-and-set on the status that was read ('ready').
+    expect(db.order.updateMany).toHaveBeenCalledWith({ where: { id: 'o1', status: 'ready' }, data: { status: 'picked_up' } })
+    expect(Object.keys((db.order.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }).data)).toEqual(['status'])
   })
 
   it('[PASS-ACTUEL] picked_up → delivered accepté (200) — delivered EST atteignable côté resto via l’API (écart avec le verdict audit)', async () => {
@@ -187,12 +188,12 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     // field would have to pass under a human's eyes before it shipped. Two facts beyond the shape: the
     // anchor is a real Date, and there is exactly ONE write — an anchor posted by a second update could
     // fail on its own and leave a delivered order with no datable claim window.
-    expect(db.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(db.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', status: 'ready' }, // AUDIT M5: compare-and-set on the status that was read
       data:  { status: 'delivered', deliveredAt: expect.any(Date) },
     })
-    expect(db.order.update).toHaveBeenCalledTimes(1)
-    const written = (db.order.update.mock.calls[0][0] as { data: { status: string; deliveredAt?: unknown } }).data
+    expect(db.order.updateMany).toHaveBeenCalledTimes(1)
+    const written = (db.order.updateMany.mock.calls[0][0] as { data: { status: string; deliveredAt?: unknown } }).data
     expect(written.deliveredAt).toBeInstanceOf(Date)
     expect(Object.keys(written).sort()).toEqual(['deliveredAt', 'status'])
   })
@@ -208,8 +209,8 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     db.order.findUnique.mockResolvedValue(deliveryOrder({ status: 'ready', paymentStatus: 'pending' }))
     expect((await patchStatus('o1', { status: 'cancelled' })).status).toBe(200)
 
-    expect(db.order.update).toHaveBeenCalledTimes(2)
-    for (const call of db.order.update.mock.calls) {
+    expect(db.order.updateMany).toHaveBeenCalledTimes(2)
+    for (const call of db.order.updateMany.mock.calls) {
       const data = (call[0] as { data: Record<string, unknown> }).data
       expect(Object.keys(data)).toEqual(['status'])
       expect(data.deliveredAt).toBeUndefined()
@@ -223,8 +224,8 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     // the only kind of row that can reach the write carrying a non-null anchor — one repaired by hand.
     db.order.findUnique.mockResolvedValue(deliveryOrder({ status: 'picked_up', deliveredAt: new Date('2026-07-20T18:00:00Z') }))
     expect((await patchStatus('o1', { status: 'delivered' })).status).toBe(200)
-    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { status: 'delivered' } })
-    expect(Object.keys((db.order.update.mock.calls[0][0] as { data: Record<string, unknown> }).data)).toEqual(['status'])
+    expect(db.order.updateMany).toHaveBeenCalledWith({ where: { id: 'o1', status: 'picked_up' }, data: { status: 'delivered' } })
+    expect(Object.keys((db.order.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }).data)).toEqual(['status'])
   })
 
   it('[PASS-ACTUEL] delivered est terminal — delivered → picked_up/ready/cancelled refusés (422, « aucune transition possible »)', async () => {
@@ -234,6 +235,7 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
       expect(res.status).toBe(422)
       expect(await res.json()).toMatchObject({ allowed: ['(aucune transition possible)'] })
     }
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
@@ -244,6 +246,7 @@ describe('P7 — machine d’états PATCH /api/orders/[id]/status pour une comma
     const res = await patchStatus('o1', { status: 'delivered' })
     expect(res.status).toBe(403)
     expect(resolveScope).not.toHaveBeenCalled()
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
