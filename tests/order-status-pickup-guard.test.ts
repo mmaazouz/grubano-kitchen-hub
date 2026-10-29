@@ -10,7 +10,7 @@ import { join } from 'node:path'
 
 const { db, getToken, resolveScope, sendEmail } = vi.hoisted(() => ({
   db: {
-    order:              { findUnique: vi.fn(), update: vi.fn() },
+    order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     loyaltyTransaction: { findFirst: vi.fn(), create: vi.fn() },
     loyaltyCustomer:    { upsert: vi.fn(), update: vi.fn() },
     operator:           { findUnique: vi.fn() },
@@ -39,7 +39,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   getToken.mockResolvedValue({ role: 'restaurant' })
   resolveScope.mockResolvedValue({ ok: true, operatorId: 'op1', role: 'restaurant', ownedIds: ['r1'], restaurantId: 'r1' })
-  db.order.update.mockImplementation(({ data }: { data: { status: string } }) => Promise.resolve({ id: 'o1', status: data.status, updatedAt: new Date() }))
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.loyaltyTransaction.findFirst.mockResolvedValue(null)
   db.operator.findUnique.mockResolvedValue({ email: 'lea@example.invalid', name: 'Léa' })
   db.restaurant.findUnique.mockResolvedValue({ name: 'Gnocchi Bar' })
@@ -54,6 +55,7 @@ describe('pickup order — picked_up refused, delivered is the hand-off', () => 
     const body = await res.json()
     expect(body.error).toContain('commande à retirer')
     expect(body.allowed).not.toContain('picked_up')
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
     expect(sendEmail).not.toHaveBeenCalled()
   })
@@ -73,6 +75,7 @@ describe('pickup order — picked_up refused, delivered is the hand-off', () => 
   it('legacy/unknown fulfillment type (not delivery) → picked_up also refused', async () => {
     db.order.findUnique.mockResolvedValue(order({ fulfillmentType: 'dinein' }))
     expect((await patch('o1', { status: 'picked_up' })).status).toBe(422)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 })
@@ -82,7 +85,7 @@ describe('delivery order (OUT of beta, code preserved) — the courier leg still
     db.order.findUnique.mockResolvedValue(order({ fulfillmentType: 'delivery' }))
     const res = await patch('o1', { status: 'picked_up' })
     expect(res.status).toBe(200)
-    expect(db.order.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'picked_up' } }))
+    expect(db.order.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'picked_up' } }))
   })
 })
 

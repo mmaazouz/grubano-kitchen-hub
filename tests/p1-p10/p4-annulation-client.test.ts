@@ -28,7 +28,7 @@ const ROOT = process.cwd()
 // Mock pattern copied from tests/order-status-ownership-route.test.ts (same domain).
 const { db, getToken, resolveScope, sendEmail } = vi.hoisted(() => ({
   db: {
-    order:              { findUnique: vi.fn(), update: vi.fn() },
+    order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     loyaltyTransaction: { findFirst: vi.fn(), create: vi.fn() },
     loyaltyCustomer:    { upsert: vi.fn(), update: vi.fn() },
     operator:           { findUnique: vi.fn() },
@@ -60,8 +60,8 @@ beforeEach(() => {
   resolveScope.mockResolvedValue({
     ok: true, operatorId: 'op1', role: 'restaurant', ownedIds: ['r1'], restaurantId: 'r1',
   })
-  db.order.update.mockImplementation(({ data }: { data: { status: string } }) =>
-    Promise.resolve({ id: 'o1', status: data.status, updatedAt: new Date('2026-07-27T10:00:00Z') }))
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.loyaltyTransaction.findFirst.mockResolvedValue(null)
   db.operator.findUnique.mockResolvedValue(null)   // → loyalty + email blocks skip cleanly
   db.restaurant.findUnique.mockResolvedValue(null)
@@ -100,6 +100,7 @@ describe('P4 — PATCH /api/orders/[id]/status : scoping restaurant/admin unique
     expect(await res.json()).toEqual({ error: 'Accès refusé' })
     expect(resolveScope).not.toHaveBeenCalled()       // gate fires before scoping
     expect(db.order.findUnique).not.toHaveBeenCalled() // order never even loaded
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
@@ -107,6 +108,7 @@ describe('P4 — PATCH /api/orders/[id]/status : scoping restaurant/admin unique
     getToken.mockResolvedValue(null)
     const res = await patchStatus('o1', { status: 'cancelled' })
     expect(res.status).toBe(401)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
@@ -119,7 +121,7 @@ describe('P4 — PATCH /api/orders/[id]/status : scoping restaurant/admin unique
     const res = await patchStatus('o1', { status: 'cancelled' })
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ status: 'cancelled' })
-    expect(db.order.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'cancelled' } }))
+    expect(db.order.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'cancelled' } }))
   })
 })
 

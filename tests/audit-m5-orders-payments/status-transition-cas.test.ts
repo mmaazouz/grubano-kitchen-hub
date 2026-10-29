@@ -12,12 +12,18 @@ import { Prisma } from '@prisma/client'
 // earn, and InnoDB never dedupes NULLs). A double-click on « Remise au client » therefore credited the
 // customer TWICE (1 pt = 1 € spent; 100 pts = 5,00 € of Grubano-financed credit).
 //
-// The DB model here is deliberately faithful to Prisma: `order.update` honours a `where.status` the
-// way InnoDB does (no match → P2025), and a `where` carrying only the id always matches. The barrier
-// on `findUnique` makes both requests read the SAME snapshot before either writes — exactly the window
-// a real double-click opens, made deterministic.
+// The DB model is faithful to Prisma 5.22 ON MYSQL (verified against prisma-engines 605197351a3c,
+// sql-query-connector update.rs), because that is where the first version of this fix was wrong:
+//  - `order.update({ where: { id, status } })` = pre-read the matching id, then `UPDATE … WHERE id IN (…)
+//    AND status = ?` whose affected-row count is DISCARDED, then read back (REPEATABLE READ: the loser
+//    still sees its snapshot). P2025 only when the PRE-READ finds nothing. `preRead` makes both
+//    requests pre-read before either UPDATE lands — the loser then gets its stale row, NO error.
+//  - `order.updateMany({ where: { id, status } })` = ONE statement; InnoDB evaluates the WHERE under
+//    the row lock and the count is the rows it changed — a true compare-and-set.
+// The barrier on `findUnique` makes both requests read the SAME snapshot before either writes — exactly
+// the window a real double-click opens, made deterministic.
 
-const { db, getToken, resolveScope, sendEmail, alerts, claimEmails, state, barrier } = vi.hoisted(() => {
+const { db, getToken, resolveScope, sendEmail, alerts, claimEmails, state, barrier, preRead } = vi.hoisted(() => {
   const state = {
     status: 'ready' as string,
     earnRows: 0,
@@ -28,7 +34,16 @@ const { db, getToken, resolveScope, sendEmail, alerts, claimEmails, state, barri
   // `armed` = how many reads still have to meet at the barrier; later reads (e.g. lib/claims reading
   // the order inside the cancellation transaction) pass straight through.
   const barrier = { waiting: [] as Array<() => void>, size: 2, armed: 2 }
+  // Same rendezvous for the engine-internal pre-read of `order.update` (MySQL path).
+  const preRead = { waiting: [] as Array<() => void>, size: 2, armed: 2 }
+  const meet = (b: { waiting: Array<() => void>; size: number; armed: number }) => new Promise<void>((resolve) => {
+    if (b.armed <= 0) { resolve(); return }
+    b.armed--
+    b.waiting.push(resolve)
+    if (b.waiting.length >= b.size) { const w = b.waiting; b.waiting = []; w.forEach((r) => r()) }
+  })
   const P2025 = () => new Prisma.PrismaClientKnownRequestError('Record to update not found.', { code: 'P2025', clientVersion: 'test' })
+  const applies = (where: { status?: string }) => where.status === undefined || where.status === state.status
   const snapshot = () => ({
     id: 'o1', status: state.status, restaurantId: 'r1', consumerId: 'c1',
     paymentStatus: 'paid', total: 25, pointsEarned: 25, fulfillmentType: 'pickup', deliveredAt: null,
@@ -45,11 +60,23 @@ const { db, getToken, resolveScope, sendEmail, alerts, claimEmails, state, barri
           const w = barrier.waiting; barrier.waiting = []; w.forEach((r) => r())
         }
       })),
+      // Prisma `update` on MySQL: pre-read → UPDATE (count discarded) → read back.
       update: vi.fn(async ({ where, data }: { where: { id: string; status?: string }; data: { status: string; deliveredAt?: Date } }) => {
-        if (where.status !== undefined && where.status !== state.status) throw P2025()
+        const found = applies(where)
+        const seen = snapshot()
+        await meet(preRead)
+        if (!found) throw P2025()
+        if (!applies(where)) return { ...seen, updatedAt: new Date('2026-10-29T10:00:00Z') } // 0 rows changed, no error
         state.status = data.status
         if (data.deliveredAt) state.deliveredAtWrites++
         return { id: where.id, status: data.status, updatedAt: new Date('2026-10-29T10:00:00Z') }
+      }),
+      // Prisma `updateMany` on MySQL: one UPDATE, WHERE judged under the row lock, real count.
+      updateMany: vi.fn(async ({ where, data }: { where: { id: string; status?: string }; data: { status: string; deliveredAt?: Date } }) => {
+        if (!applies(where)) return { count: 0 }
+        state.status = data.status
+        if (data.deliveredAt) state.deliveredAtWrites++
+        return { count: 1 }
       }),
     },
     loyaltyTransaction: {
@@ -71,7 +98,7 @@ const { db, getToken, resolveScope, sendEmail, alerts, claimEmails, state, barri
     $transaction: vi.fn(),
   }
   return {
-    db, state, barrier,
+    db, state, barrier, preRead,
     getToken: vi.fn(), resolveScope: vi.fn(), sendEmail: vi.fn(),
     alerts: { sendAdminMoneyReviewAlert: vi.fn(async () => ({ status: 'sent' })), sendAdminPaidCancellationAlert: vi.fn(async () => ({ status: 'sent' })) },
     claimEmails: { sendOrderCancelledPaidEmail: vi.fn(async () => ({ status: 'sent' })), sendOrderCancelledPaidOffEmail: vi.fn(async () => ({ status: 'sent' })) },
@@ -98,6 +125,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   state.status = 'ready'; state.earnRows = 0; state.balanceIncrements = []; state.deliveredAtWrites = 0; state.claimsCreated = 0
   barrier.waiting = []; barrier.size = 2; barrier.armed = 2
+  preRead.waiting = []; preRead.size = 2; preRead.armed = 2
   getToken.mockResolvedValue({ role: 'restaurant' })
   resolveScope.mockResolvedValue({ ok: true, operatorId: 'op1', role: 'restaurant', ownedIds: ['r1'], restaurantId: 'r1' })
   sendEmail.mockResolvedValue({ status: 'sent' })
@@ -115,8 +143,9 @@ describe('double « Remise au client » (ready → delivered ×2, same snapshot)
     expect(state.deliveredAtWrites).toBe(1)
     const codes = [a.status, b.status].sort()
     expect(codes).toEqual([200, 409])
-    // The write is a compare-and-set on the status that was read.
-    expect(db.order.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'o1', status: 'ready' } }))
+    // The write is an atomic compare-and-set (updateMany + count) on the status that was read.
+    expect(db.order.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'o1', status: 'ready' } }))
+    expect(db.order.update).not.toHaveBeenCalled()
     const loser = a.status === 409 ? a : b
     expect(await loser.json()).toMatchObject({ code: 'stale_transition' })
   })
@@ -147,7 +176,7 @@ describe('ready → delivered racing ready → cancelled on a PAID order', () =>
 
 describe('sequential replay stays as before (no regression on the single-request path)', () => {
   it('a lone ready → delivered still answers 200 and earns once; a second one is refused by the table (422)', async () => {
-    barrier.armed = 0
+    barrier.armed = 0; preRead.armed = 0
     const first = await patch('delivered')
     expect(first.status).toBe(200)
     expect(state.earnRows).toBe(1)

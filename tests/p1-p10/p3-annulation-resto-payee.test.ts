@@ -25,7 +25,7 @@ const hasStripe = !!process.env.STRIPE_SECRET_KEY // presence only — value nev
 
 const { db, getToken, resolveScope, sendEmail, cancelledPaidEmail, cancelledPaidOffEmail, paidCancellationAlert, refundPayment, executeRefund } = vi.hoisted(() => ({
   db: {
-    order:              { findUnique: vi.fn(), update: vi.fn() },
+    order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     claim:              { create: vi.fn() }, // P0-08 — la demande système (lib/claims RÉELLE)
     loyaltyTransaction: { findFirst: vi.fn(), create: vi.fn() },
     loyaltyCustomer:    { upsert: vi.fn(), update: vi.fn() },
@@ -92,8 +92,8 @@ beforeEach(() => {
   getToken.mockResolvedValue({ role: 'restaurant' })
   resolveScope.mockResolvedValue(scopeOk())
   db.order.findUnique.mockResolvedValue(paidOrder())
-  db.order.update.mockImplementation(({ data }: { data: { status: string } }) =>
-    Promise.resolve({ id: 'o1', status: data.status, updatedAt: new Date('2026-07-27T10:00:00Z') }))
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.loyaltyTransaction.findFirst.mockResolvedValue(null)
   db.operator.findUnique.mockResolvedValue(null)   // → loyalty + email lookups skip cleanly
   db.restaurant.findUnique.mockResolvedValue(null)
@@ -120,6 +120,7 @@ describe('P3 — annulation resto d’une commande PAYÉE (PATCH /api/orders/[id
     getToken.mockResolvedValue(null)
     const res = await patch('o1', { status: 'cancelled' })
     expect(res.status).toBe(401)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
     expect(refundPayment).not.toHaveBeenCalled()
     expect(sendEmail).not.toHaveBeenCalled()
@@ -129,6 +130,7 @@ describe('P3 — annulation resto d’une commande PAYÉE (PATCH /api/orders/[id
     getToken.mockResolvedValue({ role: 'consumer' })
     const res = await patch('o1', { status: 'cancelled' })
     expect(res.status).toBe(403)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
@@ -136,6 +138,7 @@ describe('P3 — annulation resto d’une commande PAYÉE (PATCH /api/orders/[id
     db.order.findUnique.mockResolvedValue(paidOrder({ id: 'oX', restaurantId: 'foreign-resto' }))
     const res = await patch('oX', { status: 'cancelled' })
     expect(res.status).toBe(404)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
@@ -176,9 +179,9 @@ describe('P3 — annulation resto d’une commande PAYÉE (PATCH /api/orders/[id
     // eventual refund (admin decision) flips paymentStatus via the webhook ledger.
     const res = await patch('o1', { status: 'cancelled' })
     expect(res.status).toBe(200)
-    expect(db.order.update).toHaveBeenCalledTimes(1)
+    expect(db.order.updateMany).toHaveBeenCalledTimes(1)
     // AUDIT M5 (2026-10-29): compare-and-set on the status that was read ('received').
-    expect(db.order.update).toHaveBeenCalledWith({
+    expect(db.order.updateMany).toHaveBeenCalledWith({
       where: { id: 'o1', status: 'received' },
       data:  { status: 'cancelled' },
     })
@@ -320,6 +323,7 @@ describe('P3 — annulation resto d’une commande PAYÉE (PATCH /api/orders/[id
     db.order.findUnique.mockResolvedValue(paidOrder({ status: 'picked_up' }))
     const res = await patch('o1', { status: 'cancelled' })
     expect(res.status).toBe(422)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
@@ -331,6 +335,7 @@ describe('P3 — annulation resto d’une commande PAYÉE (PATCH /api/orders/[id
     db.order.findUnique.mockResolvedValue(paidOrder({ status: 'cancelled' }))
     res = await patch('o1', { status: 'cancelled' })
     expect(res.status).toBe(422)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
