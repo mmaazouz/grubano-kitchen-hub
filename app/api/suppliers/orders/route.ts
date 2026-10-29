@@ -42,6 +42,13 @@ export async function GET(req: Request) {
   if (!scope.ok) {
     return NextResponse.json({ error: scope.error }, { status: scope.status })
   }
+  // INTERIM TENANT BOUNDARY (Mission 5 audit). SupplierOrder has no operatorId, so this list
+  // is the WHOLE platform's purchase orders (items, totals, supplier e-mail) — it was served to
+  // ANY signed-in restaurateur. No page reads this GET (the /suppliers screen only POSTs), so
+  // until a tenant column lets the where clause name the owner, the list is admin-only.
+  if (scope.role !== 'admin') {
+    return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  }
   try {
     const { searchParams } = new URL(req.url)
     const supplierId = searchParams.get('supplierId') ?? undefined
