@@ -15,8 +15,14 @@ import {
   favOwner, setFavOwner, readFavsForOwner, toggleFavForOwner,
   favEventIsMine, favStorageIsMine, FAV_EVENT,
 } from '@/lib/eat-cart'
-import { useSession } from 'next-auth/react'
+import { useSession, getSession } from 'next-auth/react'
+import { flushSync } from 'react-dom'
 import { getRestaurantCover } from '@/lib/food-images'
+import {
+  recentsOwner, syncRecents, pushRecentFor, clearRecentsFor, purgeLegacyRecents,
+  recentsStorageIsMine, visibleRecents, ownerAfterRestore, setRecentsOwner,
+  type RecentsState,
+} from '@/lib/eat-search-recents'
 
 // ── /eat/search — CONSUMER search screen, re-skinned to the FROZEN CD refs ──────
 //
@@ -88,39 +94,10 @@ interface SearchResponse {
   categoryHadNoMatch?: boolean
 }
 
-// ── REAL recents — a genuine per-user store of submitted queries (localStorage).
-// No prior search-history key existed, so we add one HERE (own to this page). It is
-// real user data (never fabricated): we record a term only when a search is actually
-// run, and the idle view replays the last few. Cleared via the « Effacer » action.
-const RECENTS_KEY = 'grubano_search_recents'
-function readRecents(): string[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = localStorage.getItem(RECENTS_KEY)
-    const arr = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string').slice(0, 6) : []
-  } catch {
-    return []
-  }
-}
-function pushRecent(term: string) {
-  const t = term.trim()
-  if (!t || typeof window === 'undefined') return
-  try {
-    const next = [t, ...readRecents().filter((x) => x.toLowerCase() !== t.toLowerCase())].slice(0, 6)
-    localStorage.setItem(RECENTS_KEY, JSON.stringify(next))
-  } catch {
-    /* ignore */
-  }
-}
-function clearRecents() {
-  if (typeof window === 'undefined') return
-  try {
-    localStorage.removeItem(RECENTS_KEY)
-  } catch {
-    /* ignore */
-  }
-}
+// ── REAL recents — PER ACCOUNT (T12). The store lives in lib/eat-search-recents: one
+// bucket per stable account id, none for a visitor or an unresolved session, the old
+// global key purged and never read, every write re-validated against the declared owner.
+// We still record a term only when a search is actually run, and « Effacer » clears it.
 
 // Highlight the typed substring inside a label (CD `<mark>`).
 function Highlighted({ text, term }: { text: string; term: string }) {
@@ -217,9 +194,54 @@ function SearchContent() {
     }
   }, [favsOwner])
 
-  // Recents (REAL — own localStorage store). Loaded on mount, refreshed on submit.
-  const [recents, setRecents] = useState<string[]>([])
-  useEffect(() => setRecents(readRecents()), [])
+  // ── RECENTS, PER ACCOUNT (T12) ─────────────────────────────────────────────────
+  // The owner is the STABLE account id of the live session, resolved during render (same
+  // render as the session). null for a visitor, while loading, or without a usable id.
+  const recentsOwnerNow = recentsOwner(favSessionStatus, favLiveUserId)
+  /** RAW — read only through visibleRecents(): the terms AND the owner they were read for. */
+  const [recentsState, setRecentsState] = useState<RecentsState>(EMPTY_RECENTS)
+  /** The ONLY list this screen may show: this account's, or none (first frame included). */
+  const recents = visibleRecents(recentsState, recentsOwnerNow)
+  // The pre-isolation global key: never read, deleted (its content belongs to nobody provable).
+  useEffect(() => purgeLegacyRecents(), [])
+  useEffect(() => {
+    // Declare (or un-declare) the owner FIRST, then hold this owner's terms or nothing.
+    setRecentsState(syncRecents(recentsOwnerNow))
+    if (recentsOwnerNow === null) return
+    const owner = recentsOwnerNow
+    // A session check answered AFTER this effect was cleaned up (identity changed) must not
+    // re-declare `owner` over the new one.
+    let recentsLive = true
+    // Another tab: only a change to THIS account's bucket causes a re-read.
+    const onStore = (e: StorageEvent) => {
+      if (recentsStorageIsMine(e, owner)) setRecentsState(syncRecents(owner))
+    }
+    // Back/forward cache: hide before the page is frozen, so the snapshot holds no history;
+    // on restore, resume only if a FRESH server session still names this owner.
+    const onHide = () => {
+      setRecentsOwner(null)
+      flushSync(() => setRecentsState(EMPTY_RECENTS))
+    }
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return
+      setRecentsOwner(null)
+      setRecentsState(EMPTY_RECENTS)
+      void getSession()
+        .then((fresh) => {
+          if (recentsLive && ownerAfterRestore(owner, fresh) === owner) setRecentsState(syncRecents(owner))
+        })
+        .catch(() => { /* stay hidden: fail closed */ })
+    }
+    window.addEventListener('storage', onStore)
+    window.addEventListener('pagehide', onHide)
+    window.addEventListener('pageshow', onShow)
+    return () => {
+      recentsLive = false
+      window.removeEventListener('storage', onStore)
+      window.removeEventListener('pagehide', onHide)
+      window.removeEventListener('pageshow', onShow)
+    }
+  }, [recentsOwnerNow /* recents-owner-deps */])
 
   // Keep the page query in sync with the URL ?q= the shell topbar updates.
   useEffect(() => setQuery(urlQuery), [urlQuery])
@@ -283,8 +305,12 @@ function SearchContent() {
   // Submit a free-text term (mobile field / "all restaurants" row / a recent / a chip).
   const submit = (term: string, cat = '') => {
     const tt = term.trim()
-    if (tt) pushRecent(tt)
-    setRecents(readRecents())
+    // Recorded for the owner of THIS render; the library refuses it (null) if that is no
+    // longer the declared owner — a late write after an identity change changes nothing.
+    if (tt && recentsOwnerNow !== null) {
+      const next = pushRecentFor(recentsOwnerNow, tt)
+      if (next !== null) setRecentsState({ owner: recentsOwnerNow, terms: next })
+    }
     setQuery(tt)
     setCuisine(cat)
     // reflect in the URL so the shell topbar + desktop stay in sync
@@ -369,8 +395,7 @@ function SearchContent() {
                     <h3>{t('recentSearches')}</h3>
                     <button
                       onClick={() => {
-                        clearRecents()
-                        setRecents([])
+                        if (clearRecentsFor(recentsOwnerNow)) setRecentsState({ owner: recentsOwnerNow, terms: [] })
                       }}
                     >
                       {t('clearRecents')}
@@ -601,6 +626,8 @@ function SearchContent() {
 const NO_FAVS: string[] = Object.freeze([]) as unknown as string[]
 /** Stable identity for the ungated case, so the gate does not re-run every memo below it. */
 const NO_ROWS: Restaurant[] = Object.freeze([]) as unknown as Restaurant[]
+/** No owner, no terms — the state a page holds before (or instead of) a known account. */
+const EMPTY_RECENTS: RecentsState = Object.freeze({ owner: null, terms: [] }) as unknown as RecentsState
 
 export default function ExploreScreen() {
   return (

@@ -118,7 +118,9 @@ export const screens = [
         // an empty query the page is in IDLE (no fetch results shown), matching the ref.
         before:
           `(function(){` +
-          `try{localStorage.setItem('grubano_search_recents',JSON.stringify(['Sushi','Pizza margherita','Mama Trattoria']))}catch(e){}` +
+          // T12: recents are per ACCOUNT (lib/eat-search-recents) — seed the qa-user bucket and stub
+          // a signed-in session with that id, otherwise the page shows no history (fail closed).
+          `try{localStorage.setItem('grubano_search_recents.v2.u.qa-user',JSON.stringify({v:2,owner:'qa-user',terms:['Sushi','Pizza margherita','Mama Trattoria']}))}catch(e){}` +
           `var R=[` +
           `{id:'r1',name:'Mama Trattoria',cuisine:['italian'],rating:4.8,reviewCount:248,deliveryTime:25,minOrder:15,deliveryFee:0,city:'Paris',address:'12 Rue de Rivoli',distanceKm:1.2},` +
           `{id:'r2',name:'Casa Caldo',cuisine:['italian'],rating:4.8,reviewCount:120,deliveryTime:35,minOrder:18,deliveryFee:2.5,city:'Paris',address:'8 Bd Haussmann',distanceKm:2.4},` +
@@ -128,6 +130,7 @@ export const screens = [
           `{id:'r6',name:'Verde Bowl',cuisine:['healthy'],rating:4.7,reviewCount:75,deliveryTime:23,minOrder:10,deliveryFee:0,city:'Paris',address:'2 Rue Lafayette',distanceKm:0.8}` +
           `];` +
           `var of=window.fetch;window.fetch=function(u,o){var s=String(u);` +
+          `if(s.indexOf('/api/auth/session')>-1){return Promise.resolve(new Response(JSON.stringify({user:{id:'qa-user',email:'sofia@email.com',name:'Sofia',role:'consumer'},expires:'2099-01-01T00:00:00.000Z'}),{headers:{'content-type':'application/json'}}))}` +
           `if(s.indexOf('/api/restaurants')>-1){return Promise.resolve(new Response(JSON.stringify({restaurants:R}),{headers:{'content-type':'application/json'}}))}` +
           `return of.call(this,u,o)}})()`,
       },
