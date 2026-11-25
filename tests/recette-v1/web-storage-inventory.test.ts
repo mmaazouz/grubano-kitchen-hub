@@ -54,6 +54,11 @@ const INVENTORY: Record<string, Entry> = {
   'lib/use-geolocation.ts :: localStorage.getItem(OWNER_KEY)':      { klass: 'owner-scoped', provenBy: 'tests/eat-geolocation-account-isolation.test.ts' },
   'lib/use-geolocation.ts :: localStorage.setItem(OWNER_KEY)':      { klass: 'owner-scoped', provenBy: 'tests/eat-geolocation-account-isolation.test.ts' },
   'lib/use-geolocation.ts :: localStorage.removeItem(OWNER_KEY)':   { klass: 'owner-scoped', provenBy: 'tests/eat-geolocation-account-isolation.test.ts' },
+  // /eat/search recent searches (lib/eat-search-recents) — T12: was the global 'grubano_search_recents'
+  'lib/eat-search-recents.ts :: localStorage.getItem(recentsKeyFor(owner))':    { klass: 'owner-scoped', provenBy: 'tests/eat-search-recents-account-isolation.test.ts' },
+  'lib/eat-search-recents.ts :: localStorage.setItem(recentsKeyFor(owner))':    { klass: 'owner-scoped', provenBy: 'tests/eat-search-recents-account-isolation.test.ts' },
+  'lib/eat-search-recents.ts :: localStorage.removeItem(recentsKeyFor(owner))': { klass: 'owner-scoped', provenBy: 'tests/eat-search-recents-account-isolation.test.ts' },
+  'lib/eat-search-recents.ts :: localStorage.removeItem(LEGACY_RECENTS_KEY)':   { klass: 'legacy-purge', note: "old global 'grubano_search_recents' — never read, deleted" },
   // operator supply cart (operator side, same discipline)
   'lib/supply-cart.ts :: localStorage.getItem(keyFor(operatorId, supplierId))': { klass: 'owner-scoped', provenBy: 'tests/supply-cart-account-isolation.test.ts' },
   'lib/supply-cart.ts :: localStorage.getItem(k)':     { klass: 'owner-scoped', provenBy: 'tests/supply-cart-account-isolation.test.ts' },
@@ -71,9 +76,6 @@ const INVENTORY: Record<string, Entry> = {
   'app/[locale]/eat/magic/page.tsx :: sessionStorage.getItem(EMAIL_KEY)':      { klass: 'transient-flow' },
   'app/[locale]/eat/magic/page.tsx :: sessionStorage.removeItem(EMAIL_KEY)':   { klass: 'transient-flow' },
   // accepted residuals (global to the device)
-  'app/[locale]/eat/search/page.tsx :: localStorage.getItem(RECENTS_KEY)':    { klass: 'accepted-p3', note: "'grubano_search_recents' — B sees A's recent searches" },
-  'app/[locale]/eat/search/page.tsx :: localStorage.setItem(RECENTS_KEY)':    { klass: 'accepted-p3' },
-  'app/[locale]/eat/search/page.tsx :: localStorage.removeItem(RECENTS_KEY)': { klass: 'accepted-p3' },
   "app/[locale]/eat/r/[id]/reserver/page.tsx :: localStorage.setItem('grubano_last_reservation')": { klass: 'accepted-p3', note: 'reservations are out of V1 (0 table)' },
   // /eat-next redesign — CONSUMER_REDESIGN_ENABLED off ⇒ every route notFound()s
   'app/[locale]/eat-next/cart-store.ts :: sessionStorage.getItem(EAT_NEXT_CART_KEY)':    { klass: 'gated-off', note: 'GLOBAL key, no owner: re-classify before enabling the flag' },
@@ -203,7 +205,9 @@ describe('[R-K5] every storage access is enumerated and classified', () => {
   it('the key constants behind the residual and gated classes are the ones reported in the recette', () => {
     const constOf = (file: string, name: string) =>
       new RegExp(`const ${name} = '([^']+)'`).exec(readFileSync(path.join(ROOT, file), 'utf8'))?.[1]
-    expect(constOf('app/[locale]/eat/search/page.tsx', 'RECENTS_KEY')).toBe('grubano_search_recents')
+    // T12: the recents are no longer a residual — the old global key survives only as the purged legacy
+    expect(constOf('lib/eat-search-recents.ts', 'LEGACY_RECENTS_KEY')).toBe('grubano_search_recents')
+    expect(constOf('lib/eat-search-recents.ts', 'RECENTS_PREFIX')).toBe('grubano_search_recents.v2.')
     expect(constOf('app/[locale]/eat-next/cart-store.ts', 'EAT_NEXT_CART_KEY')).toBe('grubano:eat-next:cart')
     expect(constOf('lib/eat-theme.ts', 'KEY')).toBe('grubano_theme')
   })
