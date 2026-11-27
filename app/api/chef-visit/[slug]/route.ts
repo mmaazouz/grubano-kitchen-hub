@@ -52,6 +52,20 @@ function pickToPath(req: NextRequest): string | null {
   if (decoded.startsWith('//')) return null
   if (decoded.startsWith('/api/')) return null
   if (decoded.includes('://')) return null
+  // R38 — a browser treats `\` as `/` and strips TAB/LF/CR while resolving a Location, so
+  // `/\evil.example` or `/<TAB>/evil.example` would land on `//evil.example` (another host),
+  // and dot-segments (`/fr/../api/x`) could still reach /api/. Refuse any backslash or control
+  // character, then check the path exactly as the browser will resolve it.
+  if (/[\\\u0000-\u001f\u007f]/.test(decoded)) return null
+  let resolved: URL
+  try {
+    resolved = new URL(decoded, 'https://same-origin.invalid')
+  } catch {
+    return null
+  }
+  if (resolved.origin !== 'https://same-origin.invalid') return null
+  const p = resolved.pathname.toLowerCase()
+  if (p === '/api' || p.startsWith('/api/')) return null
   return decoded
 }
 
