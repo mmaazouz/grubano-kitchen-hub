@@ -3,10 +3,12 @@ import { promises as dns } from 'dns'
 import nodemailer from 'nodemailer'
 import { isMailTransportConfigured, mailUnavailableResponse } from '@/lib/mail-transport-config'
 import { z } from 'zod'
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { createVerificationToken } from '@/lib/partner-verification'
 import { sendAdminNewPartnerEmail } from '@/lib/transactional-emails'
 import { resolveClientIp as clientIp } from '@/lib/rate-limit'
+import { normalizeIpKey, partnerRegisterLimiter } from '@/lib/partner-register-rate-limit'
 
 // Live network (DNS MX lookup + SMTP) + DB writes — must always run on demand on
 // the Node.js runtime (dns / nodemailer are unavailable on the edge runtime).
@@ -46,46 +48,62 @@ const PARTNER_HOST = 'business.grubano.com'
 // dev/staging, PARTNER_REGISTER_ALLOW_HOST opens extra hosts (comma-separated,
 // or '*' to allow any) so the flow is testable WITHOUT the production subdomain.
 // This is an env-only escape hatch — never a body field.
+//
+// R33 — the o2switch front end does NOT rewrite forwarding headers (Mission 5,
+// V-5), so this value is client-controlled. It must be a well-formed authority
+// (hostname or [IPv6], optional numeric port ≤ 65535) — nothing else. Without
+// this, "business.grubano.com:@evil.example" passed the gate (text before the
+// first ':' is the partner host) AND was copied verbatim into the e-mailed
+// verification link, whose real host is then evil.example (userinfo syntax).
+// The link is now built from this parsed authority, never from the raw header.
+const AUTHORITY_RE =
+  /^((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::(\d{1,5}))?$/
+
+function requestAuthority(req: NextRequest): { hostname: string; authority: string } | null {
+  const raw = (req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? '').trim().toLowerCase()
+  const m = AUTHORITY_RE.exec(raw)
+  if (!m) return null
+  if (m[2] !== undefined && Number(m[2]) > 65535) return null
+  return { hostname: m[1], authority: m[2] !== undefined ? `${m[1]}:${m[2]}` : m[1] }
+}
+
 function hostAllowed(req: NextRequest): boolean {
-  const raw = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? ''
-  const host = raw.toLowerCase().split(':')[0].trim()
+  const parsed = requestAuthority(req)
+  if (!parsed) return false
+  const host = parsed.hostname
   if (host === PARTNER_HOST) return true
 
+  const list = allowList()
+  return list.includes('*') || list.includes(host)
+}
+
+function allowList(): string[] {
   const allow = process.env.PARTNER_REGISTER_ALLOW_HOST
-  if (allow) {
-    const list = allow.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
-    if (list.includes('*') || list.includes(host)) return true
-  }
-  return false
+  return allow ? allow.split(',').map(s => s.trim().toLowerCase()).filter(Boolean) : []
+}
+
+// R33-B — plain-http verification links are allowed ONLY for local development:
+// a loopback hostname (localhost, *.localhost, 127.0.0.0/8, [::1]) that is named
+// EXPLICITLY in PARTNER_REGISTER_ALLOW_HOST (the '*' wildcard does not count).
+// Every other host — business.grubano.com first — always gets https, whatever
+// X-Forwarded-Proto says (that header is client-controlled here, V-5).
+function isLoopbackHostname(host: string): boolean {
+  return host === 'localhost' || host.endsWith('.localhost') ||
+    host === '[::1]' || /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host)
+}
+function plainHttpAllowed(host: string): boolean {
+  return host !== PARTNER_HOST && isLoopbackHostname(host) && allowList().includes(host)
 }
 
 // ── Per-IP rate limit (in-memory sliding window) ──────────────────────────────
 // Process-local — fine on the long-running Passenger Node process. Not a
 // distributed limiter; it's the "light anti-bot, no heavy dependency" the spec
-// asks for.
-const RATE_WINDOW_MS = 60 * 60 * 1000
-const RATE_MAX = 5
-const ipHits = new Map<string, number[]>()
-
-
+// asks for. Same policy as before (5 / client / hour); R33 moved it into
+// lib/partner-register-rate-limit: hard cap on tracked keys, amortised O(1)
+// expiry, IPv6 bucketed per /64, oversized values truncated. The client address
+// itself still comes from the shared resolver — trust strategy unchanged.
 function rateLimited(ip: string): boolean {
-  const now = Date.now()
-  // Opportunistic prune so the map can't grow unbounded.
-  if (ipHits.size > 2000) {
-    ipHits.forEach((v, k) => {
-      const fresh = v.filter(t => now - t < RATE_WINDOW_MS)
-      if (fresh.length === 0) ipHits.delete(k)
-      else ipHits.set(k, fresh)
-    })
-  }
-  const hits = (ipHits.get(ip) ?? []).filter(t => now - t < RATE_WINDOW_MS)
-  if (hits.length >= RATE_MAX) {
-    ipHits.set(ip, hits)
-    return true
-  }
-  hits.push(now)
-  ipHits.set(ip, hits)
-  return false
+  return partnerRegisterLimiter.hit(normalizeIpKey(ip))
 }
 
 // ── Email domain MX check (typo / throwaway guard) ────────────────────────────
@@ -137,6 +155,22 @@ function genericOk() {
   })
 }
 
+// ── R31: unique-violation on Operator.email (concurrent signup race) ──────────
+// Prisma P2002 reports the violated constraint in meta.target: on MySQL it is the
+// index NAME — 'Operator_email_key' (Prisma ≥3 default, no @map in the schema) or
+// the legacy Prisma 2 'Operator.email_unique' if the table predates it; other
+// connectors give the field list (['email']). Anything else — another constraint,
+// missing metadata, a non-Prisma error — is NOT recognised, so it is never
+// silently swallowed (falls through to the generic 500 path, as before).
+const OPERATOR_EMAIL_UNIQUE_TARGETS = new Set(['Operator_email_key', 'Operator.email_unique', 'email'])
+function isOperatorEmailUniqueViolation(err: unknown): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== 'P2002') return false
+  const target = (err.meta as { target?: unknown } | undefined)?.target
+  if (typeof target === 'string') return OPERATOR_EMAIL_UNIQUE_TARGETS.has(target)
+  if (Array.isArray(target)) return target.length === 1 && target[0] === 'email'
+  return false
+}
+
 // ── SMTP (same transport config as the rest of the app) ───────────────────────
 const transporter = nodemailer.createTransport({
   host:   process.env.SMTP_HOST || 'mail.grubano.com',
@@ -150,11 +184,54 @@ const transporter = nodemailer.createTransport({
 
 const PARTNER_VERIFY_SUBJECT = 'Confirmez votre e-mail — espace partenaire Grubano'
 
+// R36 — the HOST of the e-mailed link is a trust decision, separate from the
+// gate. The '*' wildcard only opens the endpoint (dev / staging testing); it
+// NEVER lets a client-supplied Host / X-Forwarded-Host (V-5: not rewritten by
+// the front end) choose where the token is sent. Order:
+//   1. PARTNER_APP_URL, when it is a valid http(s) URL without userinfo
+//      (unchanged behaviour: the configured value, trailing '/' trimmed);
+//   2. the request authority, ONLY if its hostname is business.grubano.com or is
+//      named EXPLICITLY in PARTNER_REGISTER_ALLOW_HOST (R33 / R33-B unchanged:
+//      port kept, https unless explicit loopback + http);
+//   3. a first-party Grubano portal reached through '*' only: https, bare
+//      hostname (the client-supplied port is dropped);
+//   4. otherwise the canonical https://business.grubano.com — never a third party.
+const FIRST_PARTY_LINK_HOSTS = new Set([PARTNER_HOST, 'app.grubano.com', 'grubano.com'])
+const CANONICAL_BASE = `https://${PARTNER_HOST}`
+
+let warnedBadAppUrl = false
+function configuredAppUrl(): string | null {
+  const raw = process.env.PARTNER_APP_URL
+  if (!raw) return null
+  let ok = false
+  try {
+    const u = new URL(raw)
+    ok = (u.protocol === 'https:' || u.protocol === 'http:') && !!u.hostname && !u.username && !u.password
+  } catch { /* not a URL */ }
+  if (ok) return raw.replace(/\/$/, '')
+  if (!warnedBadAppUrl) {
+    warnedBadAppUrl = true
+    // The value itself is not logged (config hygiene); the fallback is canonical.
+    console.warn('[POST /api/partners/register] PARTNER_APP_URL is not a valid http(s) URL — ignored, canonical partner base used')
+  }
+  return null
+}
+
 function appBaseUrl(req: NextRequest): string {
-  if (process.env.PARTNER_APP_URL) return process.env.PARTNER_APP_URL.replace(/\/$/, '')
-  const proto = req.headers.get('x-forwarded-proto') ?? 'https'
-  const host  = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? PARTNER_HOST
-  return `${proto}://${host}`
+  const configured = configuredAppUrl()
+  if (configured) return configured
+  const parsed = requestAuthority(req)
+  if (!parsed) return CANONICAL_BASE
+  const host = parsed.hostname
+  if (host === PARTNER_HOST || allowList().includes(host)) {
+    // R33: authority already validated by the gate — never the raw header.
+    // R33-B: https unless explicit loopback dev host AND the request says http.
+    const protoToken = /^\s*([a-z]+)/i.exec(req.headers.get('x-forwarded-proto') ?? '')?.[1]?.toLowerCase()
+    const proto = protoToken === 'http' && plainHttpAllowed(host) ? 'http' : 'https'
+    return `${proto}://${parsed.authority}`
+  }
+  if (FIRST_PARTY_LINK_HOSTS.has(host)) return `https://${host}`
+  return CANONICAL_BASE
 }
 
 async function sendVerificationEmail(req: NextRequest, to: string, name: string, token: string) {
@@ -253,17 +330,29 @@ export async function POST(req: NextRequest) {
     //    PASSWORDLESS: password stays null (Operator.password is nullable). The
     //    account signs in ONLY by magic-link (/auth/magic, role-agnostic + status-
     //    gated) — there is no password to set or check. No schema change.
-    const operator = await prisma.operator.create({
-      data: {
-        name,
-        email,
-        password: null,         // passwordless — magic-link sign-in only
-        role:     'restaurant', // forced server-side — never client-controlled
-        status:   'pending',    // email not verified yet → login refused
-        consentAt: new Date(),  // RGPD: explicit consent, timestamped
-      },
-      select: { id: true },
-    })
+    //    R31 — concurrent same-email signups: two requests can both pass the
+    //    findUnique pre-check above before either create lands. The DB
+    //    @unique(email) is the real arbiter; the loser gets P2002 here and is
+    //    answered EXACTLY like the "already exists" branch (same generic 200, no
+    //    token, no email, no admin alert) — the winner runs the single email flow.
+    //    Only a P2002 on Operator.email is absorbed; anything else still 500s.
+    let operator: { id: string }
+    try {
+      operator = await prisma.operator.create({
+        data: {
+          name,
+          email,
+          password: null,         // passwordless — magic-link sign-in only
+          role:     'restaurant', // forced server-side — never client-controlled
+          status:   'pending',    // email not verified yet → login refused
+          consentAt: new Date(),  // RGPD: explicit consent, timestamped
+        },
+        select: { id: true },
+      })
+    } catch (createErr) {
+      if (isOperatorEmailUniqueViolation(createErr)) return genericOk()
+      throw createErr
+    }
 
     const { token, hash, expiry } = createVerificationToken(operator.id)
     await prisma.operator.update({
