@@ -119,6 +119,7 @@ describe('R33-B / X-Forwarded-Proto cannot downgrade the verification link', () 
   })
 
   it('POSITIVE: PARTNER_APP_URL still wins (an explicit http dev URL is honoured)', async () => {
+    process.env.PARTNER_REGISTER_ALLOW_HOST = 'localhost'
     process.env.PARTNER_APP_URL = 'http://localhost:3000/'
     await register({ 'x-forwarded-host': 'business.grubano.com', 'x-forwarded-proto': 'https' })
     expect(sentLink()).toBe('http://localhost:3000/api/partners/verify-email?token=fake')

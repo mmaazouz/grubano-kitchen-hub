@@ -159,9 +159,9 @@ describe('R36 / legitimate configurations keep their link', () => {
     expect(sentLink()).toBe(CANON)
   })
 
-  it('POSITIVE: explicit staging PARTNER_APP_URL is honoured verbatim', async () => {
+  it('POSITIVE: explicit allowlisted staging PARTNER_APP_URL preserves its verified origin', async () => {
     process.env.PARTNER_APP_URL = 'https://staging.example'
-    process.env.PARTNER_REGISTER_ALLOW_HOST = '*'
+    process.env.PARTNER_REGISTER_ALLOW_HOST = 'staging.example, *'
     await register({ host: 'evil.example' })
     expect(sentLink()).toBe(`https://staging.example/api/partners/verify-email?token=${SECRET}`)
   })
@@ -177,6 +177,39 @@ describe('R36 / legitimate configurations keep their link', () => {
     process.env.PARTNER_REGISTER_ALLOW_HOST = '*'
     await register({ 'x-forwarded-host': 'evil.example' })
     expect(sentLink()).toBe(CANON)
+  })
+
+  it.each([
+    'http://evil.example',
+    'https://evil.example',
+    'https://staging.example',
+    'http://business.grubano.com',
+    'https://business.grubano.com/#x',
+    'https://business.grubano.com/?q=1',
+    'https://business.grubano.com/some-path',
+    'https://business.grubano.com/" data-x="x',
+    'https://business.grubano.com/%22data-x',
+    'https://user:pw@business.grubano.com',
+    'https://business.grubano.com.evil.example',
+  ])('NEGATIVE: unsafe configured PARTNER_APP_URL %j never controls token destination', async (bad) => {
+    process.env.PARTNER_APP_URL = bad
+    process.env.PARTNER_REGISTER_ALLOW_HOST = '*'
+    await register({ 'x-forwarded-host': 'business.grubano.com' })
+    expect(sentLink()).toBe(CANON)
+  })
+
+  it('NEGATIVE: wildcard does not trust a configured third-party domain', async () => {
+    process.env.PARTNER_APP_URL = 'https://staging.example'
+    process.env.PARTNER_REGISTER_ALLOW_HOST = '*'
+    await register({ host: 'business.grubano.com' })
+    expect(sentLink()).toBe(CANON)
+  })
+
+  it('POSITIVE: explicitly allowed local HTTP origin is retained for offline dev only', async () => {
+    process.env.PARTNER_APP_URL = 'http://localhost:3000/'
+    process.env.PARTNER_REGISTER_ALLOW_HOST = 'localhost'
+    await register({ host: 'localhost:3000' })
+    expect(sentLink()).toBe(`http://localhost:3000/api/partners/verify-email?token=${SECRET}`)
   })
 
   it('POSITIVE: host named EXPLICITLY in the allow-list keeps its link (staging parity)', async () => {

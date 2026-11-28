@@ -188,8 +188,8 @@ const PARTNER_VERIFY_SUBJECT = 'Confirmez votre e-mail — espace partenaire Gru
 // gate. The '*' wildcard only opens the endpoint (dev / staging testing); it
 // NEVER lets a client-supplied Host / X-Forwarded-Host (V-5: not rewritten by
 // the front end) choose where the token is sent. Order:
-//   1. PARTNER_APP_URL, when it is a valid http(s) URL without userinfo
-//      (unchanged behaviour: the configured value, trailing '/' trimmed);
+//   1. PARTNER_APP_URL only if it is a canonical, trusted origin (HTTPS,
+//      or explicitly allowed HTTP loopback for local development);
 //   2. the request authority, ONLY if its hostname is business.grubano.com or is
 //      named EXPLICITLY in PARTNER_REGISTER_ALLOW_HOST (R33 / R33-B unchanged:
 //      port kept, https unless explicit loopback + http);
@@ -203,16 +203,22 @@ let warnedBadAppUrl = false
 function configuredAppUrl(): string | null {
   const raw = process.env.PARTNER_APP_URL
   if (!raw) return null
-  let ok = false
   try {
     const u = new URL(raw)
-    ok = (u.protocol === 'https:' || u.protocol === 'http:') && !!u.hostname && !u.username && !u.password
-  } catch { /* not a URL */ }
-  if (ok) return raw.replace(/\/$/, '')
+    // Config is privileged, but a mistaken, hostile or copied value must not
+    // redirect a verification token off the intended first-party/explicit host.
+    const allowHost = FIRST_PARTY_LINK_HOSTS.has(u.hostname) || allowList().includes(u.hostname)
+    const allowProtocol = u.protocol === 'https:' ||
+      (u.protocol === 'http:' && plainHttpAllowed(u.hostname))
+    const bareOrigin = raw === u.origin || raw === `${u.origin}/`
+    if (allowHost && allowProtocol && bareOrigin && !u.username && !u.password &&
+        !u.search && !u.hash && u.pathname === '/') {
+      return u.origin
+    }
+  } catch { /* fail closed on malformed config */ }
   if (!warnedBadAppUrl) {
     warnedBadAppUrl = true
-    // The value itself is not logged (config hygiene); the fallback is canonical.
-    console.warn('[POST /api/partners/register] PARTNER_APP_URL is not a valid http(s) URL — ignored, canonical partner base used')
+    console.warn('[POST /api/partners/register] PARTNER_APP_URL invalid or untrusted — ignored')
   }
   return null
 }
@@ -236,12 +242,13 @@ function appBaseUrl(req: NextRequest): string {
 
 async function sendVerificationEmail(req: NextRequest, to: string, name: string, token: string) {
   const link = `${appBaseUrl(req)}/api/partners/verify-email?token=${encodeURIComponent(token)}`
+  const safeHref = link.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:0 auto;color:#1a1a2e">
       <h2 style="color:#F97316">Bienvenue sur Grubano, ${name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}</h2>
       <p>Pour activer votre espace partenaire, confirmez votre adresse e-mail :</p>
       <p style="text-align:center;margin:28px 0">
-        <a href="${link}" style="background:#F97316;color:#fff;text-decoration:none;
+        <a href="${safeHref}" style="background:#F97316;color:#fff;text-decoration:none;
            padding:14px 28px;border-radius:12px;font-weight:600;display:inline-block">
            Vérifier mon email
         </a>

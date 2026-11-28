@@ -112,14 +112,129 @@ describe('createSlidingWindowLimiter', () => {
     expect(l.size()).toBeLessThanOrEqual(20)
   })
 
-  it('stays linear: 50 000 distinct keys at the production cap in well under 2 s', () => {
-    const l = createSlidingWindowLimiter({ max: 5, windowMs: 3_600_000, maxKeys: PARTNER_REGISTER_MAX_KEYS })
+  // R34 — the complexity check is a COUNT, not a stopwatch. The former assertion
+  // (50 000 hits < 2000 ms) measured 1842 ms alone and 2313 ms beside a running
+  // tsc: it judged the machine's load, not the algorithm. What made the original
+  // code quadratic is that every hit walked the whole Map; so we count the Map
+  // elements visited (iterators, for…of, spread, forEach) during the run. That
+  // number does not depend on CPU load. The canaries below run the SAME counter
+  // on the original 567d0414 limiter and on a plausible regression, and must fail
+  // the bounds — the detector is proven not to be vacuous.
+  // Not counted: V8's internal skipping of deleted slots when an iterator starts
+  // at the front of a Map. It is bounded by the table capacity (≤ ~2× maxKeys),
+  // so linear in hits; measured ≈ 34 µs/hit saturated at maxKeys = 10 000 (R34).
+  it('stays linear: Map elements visited grow linearly with hits, at the production cap', () => {
+    const run = (n: number, maxKeys: number) => {
+      const l = createSlidingWindowLimiter({ max: 5, windowMs: 3_600_000, maxKeys })
+      const visits = countMapVisits(() => { for (let i = 0; i < n; i++) l.hit(benchKey(i), T + i) })
+      return { visits, size: l.size() }
+    }
     const t0 = performance.now()
-    for (let i = 0; i < 50_000; i++) l.hit('198.18.' + (i >> 8) + '.' + (i & 255) + '#' + i, T + i)
-    expect(performance.now() - t0).toBeLessThan(2000) // original code: ~24 s for 20 000
-    expect(l.size()).toBe(PARTNER_REGISTER_MAX_KEYS)
-  })
+    const a = run(25_000, PARTNER_REGISTER_MAX_KEYS)
+    const elapsed = performance.now() - t0
+    expect(a.size).toBe(PARTNER_REGISTER_MAX_KEYS)
+    expect(a.visits).toBeLessThanOrEqual(LINEAR_VISITS_PER_HIT * 25_000)
+    // Growth with n, saturated regime on both sides (n ≥ 2 × cap).
+    const small = run(4_000, 2_000), big = run(8_000, 2_000)
+    expect(big.visits / 8_000 / (small.visits / 4_000)).toBeLessThanOrEqual(MAX_PER_HIT_GROWTH)
+    // Backstop only, ~60× the expected time: catches a pathology outside Map
+    // iteration without judging an ordinary loaded machine.
+    expect(elapsed).toBeLessThan(15_000)
+  }, 60_000)
+
+  it('canary: the original 567d0414 limiter (full forEach prune) fails the same bounds', () => {
+    const run = (n: number) => {
+      const legacy = legacyLimiter()
+      return countMapVisits(() => { for (let i = 0; i < n; i++) legacy(benchKey(i), T + i) }) / n
+    }
+    const perHitSmall = run(2_500), perHitBig = run(5_000)
+    expect(perHitBig).toBeGreaterThan(LINEAR_VISITS_PER_HIT)
+    expect(perHitBig / perHitSmall).toBeGreaterThan(MAX_PER_HIT_GROWTH)
+  }, 60_000)
+
+  it('canary: a sweep that scans the whole Map on every hit fails the linear bound', () => {
+    const l = fullScanLimiter({ max: 5, windowMs: 3_600_000, maxKeys: 1_000 })
+    const n = 5_000
+    const visits = countMapVisits(() => { for (let i = 0; i < n; i++) l(benchKey(i), T + i) })
+    expect(visits).toBeGreaterThan(LINEAR_VISITS_PER_HIT * n)
+  }, 60_000)
 })
+
+// ── R34 helpers: deterministic work counter + reference (bad) limiters ───────
+const LINEAR_VISITS_PER_HIT = 3 // current code: ≈ 1.6 (one front peek + one eviction)
+const MAX_PER_HIT_GROWTH = 1.5  // per-hit work when n doubles: linear ≈ 1, quadratic ≈ 2+
+
+function benchKey(i: number): string {
+  return '198.18.' + (i >> 8) + '.' + (i & 255) + '#' + i
+}
+
+/** Counts Map elements visited while `fn` runs (synchronous). Restores Map.prototype. */
+function countMapVisits(fn: () => void): number {
+  type AnyFn = (...args: unknown[]) => unknown
+  const P = Map.prototype as unknown as Record<string | symbol, AnyFn>
+  const names: (string | symbol)[] = ['entries', 'keys', 'values', Symbol.iterator]
+  const saved = new Map<string | symbol, AnyFn>(names.map((n) => [n, P[n]]))
+  const savedForEach = P.forEach
+  let visits = 0
+  try {
+    for (const n of names) {
+      const orig = saved.get(n) as AnyFn
+      P[n] = function (this: unknown) {
+        const it = orig.call(this) as Iterator<unknown>
+        const wrapped = {
+          next() { const r = it.next(); if (!r.done) visits++; return r },
+          [Symbol.iterator]() { return wrapped },
+        }
+        return wrapped
+      }
+    }
+    P.forEach = function (this: unknown, cb: unknown, thisArg?: unknown) {
+      const f = cb as AnyFn
+      return savedForEach.call(this, (v: unknown, k: unknown, m: unknown) => { visits++; return f.call(thisArg, v, k, m) })
+    }
+    fn()
+  } finally {
+    for (const n of names) P[n] = saved.get(n) as AnyFn
+    P.forEach = savedForEach
+  }
+  return visits
+}
+
+/** Verbatim logic of the route-local limiter at 567d0414 (clock injected). */
+function legacyLimiter() {
+  const RATE_WINDOW_MS = 60 * 60 * 1000
+  const RATE_MAX = 5
+  const ipHits = new Map<string, number[]>()
+  return (ip: string, now: number): boolean => {
+    if (ipHits.size > 2000) {
+      ipHits.forEach((v, k) => {
+        const fresh = v.filter((t) => now - t < RATE_WINDOW_MS)
+        if (fresh.length === 0) ipHits.delete(k)
+        else ipHits.set(k, fresh)
+      })
+    }
+    const hits = (ipHits.get(ip) ?? []).filter((t) => now - t < RATE_WINDOW_MS)
+    if (hits.length >= RATE_MAX) { ipHits.set(ip, hits); return true }
+    hits.push(now)
+    ipHits.set(ip, hits)
+    return false
+  }
+}
+
+/** A plausible regression: bounded, but the expiry sweep walks every key each hit. */
+function fullScanLimiter(opts: { max: number; windowMs: number; maxKeys: number }) {
+  const map = new Map<string, number[]>()
+  return (key: string, now: number): boolean => {
+    map.forEach((v, k) => { if (now - v[v.length - 1] >= opts.windowMs) map.delete(k) })
+    const hits = (map.get(key) ?? []).filter((t) => now - t < opts.windowMs)
+    if (hits.length >= opts.max) { map.set(key, hits); return true }
+    hits.push(now)
+    map.delete(key)
+    map.set(key, hits)
+    while (map.size > opts.maxKeys) map.delete(map.keys().next().value as string)
+    return false
+  }
+}
 
 // ── Unit: key normalisation (trust strategy NOT changed — resolver untouched) ─
 describe('normalizeIpKey', () => {
