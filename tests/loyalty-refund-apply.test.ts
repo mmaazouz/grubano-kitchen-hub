@@ -59,8 +59,12 @@ function makeDb(seed: {
     return true
   }
 
-  // Explicit annotation breaks the self-reference cycle ($transaction closes over `model`).
-  const model: Record<string, { findUnique?: unknown; findFirst?: unknown; findMany?: unknown; create?: unknown; update?: unknown }> & { $transaction: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>; $queryRawUnsafe: (sql: string, ...a: unknown[]) => Promise<unknown> } = {
+  // Explicit annotation breaks the self-reference cycle ($transaction closes over `model`). Delegates and the two
+  // client methods are members of one index signature: a bare function is not a weak `{ findUnique?… }` delegate,
+  // so the methods are typed as functions in the union instead of being forced into the delegate shape.
+  type FakeDelegate = Record<string, unknown>
+  type FakeMember = FakeDelegate | ((...a: never[]) => unknown)
+  const model: Record<string, FakeMember> = {
     order: { findUnique: async () => (seed.order ? { ...seed.order } : null) },
     operator: { findUnique: async () => (seed.operatorEmail ? { email: seed.operatorEmail } : null) },
     loyaltyCustomer: {

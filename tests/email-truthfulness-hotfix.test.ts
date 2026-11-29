@@ -283,7 +283,7 @@ describe('REFUND — rail A route behaviour with a Stripe refund object (determi
     vi.doMock('@/lib/refund', () => ({ isRefundsEnabled: () => true }))
     vi.doMock('@/lib/rate-limit', () => ({ rateLimit: () => null }))
     vi.doMock('@/lib/refunds', () => ({ refundPayment: async () => ({ ok: true, refund: { id: 're_1', status: refundState.status, amount: refundState.amount }, refundedCents: 999, remainingCents: 1000, routed: false }) }))
-    const sendRefund = vi.fn(async () => {})
+    const sendRefund = vi.fn(async (_input: Record<string, unknown>) => {})
     // D′ L10 (§6): the reservation/ticket routes resolve the recipient's e-mail LANGUAGE through
     // `userId → Operator.locale` (Reservation has no locale column), so the mock must expose that helper
     // too — a factory mock replaces the WHOLE module, and a missing export is swallowed by the route's

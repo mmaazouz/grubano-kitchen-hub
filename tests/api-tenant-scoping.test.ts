@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { NextRequest } from 'next/server'
 
 // ── Cross-tenant API scoping — analytics / dashboard / stocks ──────────────────
 // Same family as the /api/briefing leak: these endpoints returned (or mutated)
@@ -24,7 +25,7 @@ import { GET as dashboardGET } from '@/app/api/dashboard/route'
 import { GET as stocksGET, POST as stocksPOST } from '@/app/api/stocks/route'
 
 const OK_SCOPE = { ok: true, operatorId: 'op1', role: 'restaurant', ownedIds: ['r1'], restaurantId: 'r1' }
-const stocksReq = (url = 'http://x/api/stocks', init?: RequestInit) => new Request(url, init)
+const stocksReq = (url = 'http://x/api/stocks', init?: ConstructorParameters<typeof NextRequest>[1]) => new NextRequest(url, init)
 
 beforeEach(() => {
   vi.clearAllMocks()

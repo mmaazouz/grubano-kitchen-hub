@@ -1,6 +1,5 @@
 // Decision logic of the QA environment gate — PURE, no database needed.
 import { describe, it, expect } from 'vitest'
-// @ts-expect-error — plain ESM module without types (same pattern as the other QA modules)
 import { classifyEnv, normalizeWinPath, EXIT, RELAUNCH_COMMAND_FICHE, QA_DATADIR_FICHE } from '../scripts/qa/qa-env-gate-classify.mjs'
 
 const expected = { host: 'localhost', port: 3306, database: 'deyi0010_grubano_staging', table: 'Operator', datadir: QA_DATADIR_FICHE, email: 'qa+op@grubano.test', role: 'restaurant', status: 'active' }
