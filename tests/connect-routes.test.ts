@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 // ── P4.1 — Connect onboarding routes (Agent 37) ──────────────────────────────

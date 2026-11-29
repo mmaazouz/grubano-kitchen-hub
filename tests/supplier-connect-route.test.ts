@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 // ── /api/supplier/connect + /api/webhooks/stripe-supplier (B2B Slice 5b) ──────

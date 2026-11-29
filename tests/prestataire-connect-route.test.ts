@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 // ── /api/prestataire/connect + /api/webhooks/stripe-prestataire (services P7) ──

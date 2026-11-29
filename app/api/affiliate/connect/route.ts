@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -15,13 +16,6 @@ export const dynamic = 'force-dynamic'
 // → no IDOR). Gated by AFFILIATE_ENABLED (role) + AFFILIATE_CONNECT_ENABLED (payout rail),
 // both default OFF. NO charge/payout here — that is /api/affiliate/withdraw. Mirror of
 // /api/creator/connect; REUSES lib/connect-onboarding TEL QUEL (NOT modified).
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host  = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 function flagsOn(): boolean {
   return isAffiliateEnabled() && isConnectOnboardingEnabled('affiliate')
@@ -47,7 +41,7 @@ export async function POST(req: Request) {
     const op = await callerOperator()
     if (!op) return NextResponse.json({ error: 'Profil affilié introuvable' }, { status: 401 })
 
-    const origin = baseUrl(req)
+    const origin = trustedOrigin()
     const { url, accountId } = await startConnectOnboarding(
       'affiliate',
       { id: op.id, accountId: op.affiliateStripeAccountId },

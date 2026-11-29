@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 // ── /api/marketplace/orders/[id]/pay + B2B payment webhook (Slice 5c) ─────────

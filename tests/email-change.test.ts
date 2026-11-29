@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -51,7 +52,6 @@ const fakeReq = (body: unknown) => ({ json: async () => body, headers: { get: ()
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.AUTH_EMAIL_CHANGE_ENABLED = 'true'
-  process.env.NEXTAUTH_URL = 'https://test.grubano.com'
   process.env.SMTP_PASS = 'x'
   process.env.NEXTAUTH_SECRET = 'pepper'
   // default: eligible consumer
@@ -201,6 +201,33 @@ describe('route: request', () => {
     expect(db.operator.update).toHaveBeenCalled()              // pending stored
     expect(tx.sendEmailChangeLink).toHaveBeenCalled()
     expect(tx.sendEmailAlreadyUsedNotice).not.toHaveBeenCalled()
+  })
+  it.each(['https://grubano.com', 'https://app.grubano.com'])('token link ignores hostile headers with explicit %s', async (origin) => {
+    vi.stubEnv('NEXTAUTH_URL', origin)
+    db.operator.findUnique.mockImplementation(({ where }: { where: { id?: string; email?: string } }) =>
+      where.id ? Promise.resolve({ id: 'op1', email: 'old@x.com', role: 'consumer' }) : Promise.resolve(null))
+    const req = new Request('https://evil.example/api/account/email-change/request', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json', host: 'evil.example',
+        'x-forwarded-host': 'evil.example,grubano.com', 'x-forwarded-proto': 'http',
+      },
+      body: JSON.stringify({ newEmail: 'new@x.com', currentEmailCode: '123456', operatorId: 'other' }),
+    })
+    expect((await requestPOST(req as never)).status).toBe(200)
+    const link = new URL(tx.sendEmailChangeLink.mock.calls[0][0].link)
+    expect(link.origin).toBe(origin)
+    expect(link.pathname).toBe('/eat/account/email/confirm')
+    expect(link.searchParams.get('token')).toMatch(/^op1\./)
+    expect(db.operator.update.mock.calls[0][0].where).toEqual({ id: 'op1' })
+  })
+  it.each([undefined, '', 'http://grubano.com', 'https://evil.example', 'https://grubano.com/path'])('invalid origin %j cannot store pending token or email its link', async (configured) => {
+    vi.stubEnv('NEXTAUTH_URL', configured)
+    db.operator.findUnique.mockImplementation(({ where }: { where: { id?: string; email?: string } }) =>
+      where.id ? Promise.resolve({ id: 'op1', email: 'old@x.com', role: 'consumer' }) : Promise.resolve(null))
+    expect((await requestPOST(fakeReq({ newEmail: 'new@x.com', currentEmailCode: '123456' }))).status).toBe(500)
+    expect(db.operator.update).not.toHaveBeenCalled()
+    expect(tx.sendEmailChangeLink).not.toHaveBeenCalled()
   })
   it('good code + TAKEN new email → generic ok, NO pending, third party notified (anti-enum)', async () => {
     db.operator.findUnique.mockImplementation(({ where }: { where: { id?: string; email?: string } }) =>

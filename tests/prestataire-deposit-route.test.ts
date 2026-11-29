@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 // ── Deposit route + the (modified) P8 pay route + the webhook (P8c, Agent 83) ──

@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -15,13 +16,6 @@ export const dynamic = 'force-dynamic'
 // (default OFF). GET: live status. Scoped to the SESSION operator (by id) and
 // requires the 'franchise' role (role SET via readOperatorRoles — mirror of the
 // franchise profile gate). NO charge/payout here (= P4.3).
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 // Resolve the SESSION operator and require the 'franchise' role. Returns the
 // operator (with its franchise* connect fields) or null (→ 401/403 by the caller).
@@ -55,7 +49,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Compte franchiseur non activé' }, { status: 403 })
     }
 
-    const origin = baseUrl(req)
+    const origin = trustedOrigin()
     const { url, accountId } = await startConnectOnboarding(
       'franchise',
       { id: op.id, accountId: op.franchiseStripeAccountId },

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { z } from 'zod'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -22,13 +23,6 @@ const bodySchema = z.object({
   newEmail:         z.string().email('E-mail invalide'),
   currentEmailCode: z.string().trim().min(1, 'Code requis'),
 })
-
-function appBaseUrl(req: NextRequest): string {
-  if (process.env.NEXTAUTH_URL) return process.env.NEXTAUTH_URL.replace(/\/$/, '')
-  const proto = req.headers.get('x-forwarded-proto') ?? 'https'
-  const host  = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? 'grubano.com'
-  return `${proto}://${host}`
-}
 
 // Identical generic success whether the new email is free or already taken → no enumeration.
 const genericOk = () =>
@@ -74,8 +68,9 @@ export async function POST(req: NextRequest) {
     }
 
     // (e) free → park the pending change + email the single-use confirmation LINK to the NEW address.
+    const origin = trustedOrigin()
     const { token } = await setPendingEmail(operatorId, newEmail)
-    const link = `${appBaseUrl(req)}/eat/account/email/confirm?token=${encodeURIComponent(token)}`
+    const link = `${origin}/eat/account/email/confirm?token=${encodeURIComponent(token)}`
     await sendEmailChangeLink({ to: newEmail, link, dedupeKey: `email_change_link:${sha256(token)}` }).catch(() => {})
     return genericOk()
   } catch (err) {

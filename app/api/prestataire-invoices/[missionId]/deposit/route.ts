@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { callerOperator } from '@/lib/operator-session'
@@ -14,13 +15,6 @@ export const dynamic = 'force-dynamic'
 // ⚠️ REAL money (TEST). Same gate discipline as the P8 pay route; the deposit amount + fee are
 // SERVER-derived (computeDepositSplit on the agreed quote × depositPct) — NEVER the body. The
 // ServiceInvoice is NOT marked 'paid' by the deposit — that happens only after the BALANCE.
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 export async function POST(req: Request, { params }: { params: { missionId: string } }) {
   try {
@@ -98,7 +92,7 @@ export async function POST(req: Request, { params }: { params: { missionId: stri
       depositCents:         split.depositCents,
       depositFeeCents:      split.depositFeeCents,
       prestataireAccountId: mission.prestataireProfile.stripeAccountId,
-      origin:               baseUrl(req),
+      origin:               trustedOrigin(),
     })
     return NextResponse.json({ url })
   } catch (err) {

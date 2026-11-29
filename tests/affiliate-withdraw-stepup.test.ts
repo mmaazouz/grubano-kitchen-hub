@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 // ── Withdraw step-up wiring (Phase 3 — Agent 88) ─────────────────────────────────

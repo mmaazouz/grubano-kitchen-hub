@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -12,13 +13,6 @@ export const dynamic = 'force-dynamic'
 // CREATOR_CONNECT_ENABLED (default OFF). GET: reflect the live onboarding status.
 // Scoped to the SESSION creator (by email — never a body id). NO charge/payout
 // here (= P4.3). Mirror of /api/supplier/connect.
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 async function callerCreator() {
   const session = await getServerSession(authOptions)
@@ -42,7 +36,7 @@ export async function POST(req: Request) {
     const creator = await callerCreator()
     if (!creator) return NextResponse.json({ error: 'Profil créateur introuvable' }, { status: 401 })
 
-    const origin = baseUrl(req)
+    const origin = trustedOrigin()
     const { url, accountId } = await startConnectOnboarding(
       'creator',
       { id: creator.id, accountId: creator.stripeAccountId },

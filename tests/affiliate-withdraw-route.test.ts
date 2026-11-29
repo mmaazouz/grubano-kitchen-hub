@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 // ── POST/GET /api/affiliate/withdraw — affiliate self-service payout (Brique D2, Agent 64) ─

@@ -1,3 +1,4 @@
+import './support/trusted-origin-env'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 // ── /api/prestataire-invoices/[missionId]/pay + the extended stripe-prestataire webhook (P8) ──

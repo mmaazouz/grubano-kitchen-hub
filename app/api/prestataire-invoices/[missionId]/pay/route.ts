@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { callerOperator } from '@/lib/operator-session'
@@ -19,13 +20,6 @@ export const dynamic = 'force-dynamic'
 //   (5) the caller is the restaurant that OWNS the mission (SESSION — never a body id; no IDOR)
 //   (6) the charged amount + fee come ONLY from the server (the issued invoice + computeServiceEconomics)
 //   (7) idempotent: one Checkout session per invoice (idempotency key) → no double charge.
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 export async function POST(req: Request, { params }: { params: { missionId: string } }) {
   try {
@@ -108,12 +102,12 @@ export async function POST(req: Request, { params }: { params: { missionId: stri
           balanceCents:         split.balanceCents,
           balanceFeeCents:      split.balanceFeeCents,
           prestataireAccountId: mission.prestataireProfile.stripeAccountId,
-          origin:               baseUrl(req),
+          origin:               trustedOrigin(),
         })
       : await startServiceInvoiceCheckout({
           invoice:              { id: invoice.id, number: invoice.number, amountCents: invoice.amountCents },
           prestataireAccountId: mission.prestataireProfile.stripeAccountId,
-          origin:               baseUrl(req),
+          origin:               trustedOrigin(),
         })
     return NextResponse.json({ url })
   } catch (err) {

@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { callerPrestataireProfile } from '@/lib/prestataire-account'
@@ -11,13 +12,6 @@ export const dynamic = 'force-dynamic'
 // (PRESTATAIRE_ENABLED + PRESTATAIRE_CONNECT_ENABLED) → 404 when either is OFF, before any
 // work. Scoped to callerPrestataireProfile (SESSION — never a body id). ⚠️ ONBOARDING ONLY:
 // NO charge / payout / transfer here. The real money movement is P8. SEPARATE services path.
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 export async function POST(req: Request) {
   // Double-flag gate (default CLOSED). OFF → the endpoint does not exist.
@@ -35,7 +29,7 @@ export async function POST(req: Request) {
     })
     if (!profile) return NextResponse.json({ error: 'Profil prestataire introuvable' }, { status: 404 })
 
-    const origin = baseUrl(req)
+    const origin = trustedOrigin()
     const { url, accountId } = await startPrestataireOnboarding(profile, {
       returnUrl:  `${origin}/prestataire/dashboard?connect=return`,
       refreshUrl: `${origin}/prestataire/dashboard?connect=refresh`,

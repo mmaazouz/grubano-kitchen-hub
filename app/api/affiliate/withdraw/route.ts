@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -32,13 +33,6 @@ export const dynamic = 'force-dynamic'
 //    rejeu yields ONE Payout (already_in_progress → in_progress here). No 2nd transfer.
 //  - Gated by AFFILIATE_ENABLED + AFFILIATE_CONNECT_ENABLED (both default OFF → 404).
 //  - payPartner + connect-onboarding are REUSED unchanged. Mode TEST.
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host  = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 function flagsOn(): boolean {
   return isAffiliateEnabled() && isAffiliateConnectEnabled()
@@ -151,7 +145,7 @@ export async function POST(req: Request) {
       id: op.id, accountId: op.affiliateStripeAccountId, status: op.affiliatePayoutStatus,
     })
     if (connectStatus !== 'active') {
-      const origin = baseUrl(req)
+      const origin = trustedOrigin()
       const { url } = await startConnectOnboarding(
         'affiliate',
         { id: op.id, accountId: op.affiliateStripeAccountId },

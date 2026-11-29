@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { callerOperator } from '@/lib/operator-session'
@@ -11,13 +12,6 @@ export const dynamic = 'force-dynamic'
 // immatriculation flag AND the supplier being payout-active. Amounts come from the
 // 5a engine (in lib/supply-payment). SEPARATE B2B path; no money moves until all
 // gates pass.
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   try {
@@ -70,7 +64,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const { url } = await startSupplyOrderCheckout({
       order:             { id: order.id, totalCents: order.totalCents },
       supplierAccountId: order.supplierProfile.stripeAccountId,
-      origin:            baseUrl(req),
+      origin:            trustedOrigin(),
     })
     return NextResponse.json({ url })
   } catch (err) {

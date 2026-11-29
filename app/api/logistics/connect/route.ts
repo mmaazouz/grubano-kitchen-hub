@@ -1,3 +1,4 @@
+import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -12,13 +13,6 @@ export const dynamic = 'force-dynamic'
 // LOGISTICS_CONNECT_ENABLED (default OFF). GET: reflect the live onboarding status.
 // Scoped to the SESSION logistics profile (by email — never a body id). NO
 // charge/payout here (= P4.3). Mirror of /api/supplier/connect.
-
-function baseUrl(req: Request): string {
-  const h = req.headers
-  const proto = h.get('x-forwarded-proto') ?? 'https'
-  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'app.grubano.com'
-  return `${proto}://${host}`
-}
 
 async function callerLogistics() {
   const session = await getServerSession(authOptions)
@@ -46,7 +40,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Compte logistique non activé' }, { status: 403 })
     }
 
-    const origin = baseUrl(req)
+    const origin = trustedOrigin()
     // P4.3 ÉTAPE 5 — pin Stripe business_type from the courier's declared partnerType
     // (company → company, else individual). Applied only when the Express account is first
     // created; a re-run reuses the stored account (idempotent).
