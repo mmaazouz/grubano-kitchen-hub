@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { isIPLiteral } from '@/lib/ip-literal'
 
 // ── WP-SEC-03 — in-memory sliding-window rate limiter ─────────────────────────
 // A dependency-free, per-process, per-(route+IP) sliding-window limiter for the
@@ -42,11 +43,51 @@ function lastHopIp(raw: string | null | undefined): string {
   return parts.length ? parts[parts.length - 1] : ''
 }
 
+/** R33 — CONDITIONAL trusted client-IP header. DEFAULT OFF (env unset ⇒ this
+ *  returns '' and every caller behaves exactly as before).
+ *  Measured fact (Mission 5, V-5, 2026-10-29): the o2switch LiteSpeed front end
+ *  does NOT rewrite X-Forwarded-For, so its last element is client-supplied and
+ *  the IP-keyed quotas can be walked around. What is NOT proven yet is a header
+ *  the front end DOES overwrite with %{REMOTE_ADDR}. This hook exists so that,
+ *  once such a header is proven (e.g. an .htaccess rule that unconditionally
+ *  SETS it, verified from outside with a forged value), the operator can opt in
+ *  with RATE_LIMIT_TRUSTED_IP_HEADER=<header-name> — no code change. Enabling
+ *  it WITHOUT that proof is no safer than today. Only a single syntactically
+ *  valid IPv4/IPv6 literal is accepted (R33-B: real syntax check, pure code —
+ *  lib/ip-literal, no Node built-in); anything else falls back to the
+ *  historical resolution below.
+ *
+ *  R33-B — enabled but header ABSENT / INVALID / a list: deliberately FAIL-OPEN
+ *  to the historical resolution (never a shared "untrusted" bucket). Once the
+ *  option is on, that situation means the front-end rule is not doing its job
+ *  (or the request did not cross it); collapsing every caller into one bucket
+ *  would turn a proxy misconfiguration into a site-wide 429 on sign-in, which
+ *  the limiter contract forbids. It is however NOT silent: one console.warn per
+ *  process and per reason, without the header value (attacker-controlled). */
+const warnedTrustedHeader = new Set<string>()
+function warnTrustedHeaderOnce(reason: 'bad-name' | 'absent' | 'invalid'): void {
+  if (warnedTrustedHeader.has(reason)) return
+  warnedTrustedHeader.add(reason)
+  console.warn(`[rate-limit] RATE_LIMIT_TRUSTED_IP_HEADER set but ${reason} — falling back to forwarded-header resolution`)
+}
+function trustedHeaderIp(get: (name: string) => string | null | undefined): string {
+  const configured = process.env.RATE_LIMIT_TRUSTED_IP_HEADER
+  if (configured === undefined || configured.trim() === '') return '' // OFF (default): silent, unchanged
+  const name = configured.trim().toLowerCase()
+  if (!/^[a-z0-9-]{1,64}$/.test(name)) { warnTrustedHeaderOnce('bad-name'); return '' }
+  const raw = get(name)
+  if (raw === null || raw === undefined || raw.trim() === '') { warnTrustedHeaderOnce('absent'); return '' }
+  const v = raw.trim().toLowerCase()
+  if (!isIPLiteral(v)) { warnTrustedHeaderOnce('invalid'); return '' }
+  return v
+}
+
 /** Best-effort client IP — the LAST hop of x-forwarded-for, else x-real-ip.
  *  No usable header at all → the shared 'unknown' bucket (collective throttle
  *  rather than no throttle). */
 function clientIp(req: Request): string {
   return (
+    trustedHeaderIp((n) => req.headers.get(n)) ||
     lastHopIp(req.headers.get('x-forwarded-for')) ||
     req.headers.get('x-real-ip')?.trim() ||
     'unknown'
@@ -141,7 +182,7 @@ export function rateLimitExceeded(
       if (Array.isArray(v) && typeof v[0] === 'string') return v[0]
       return null
     }
-    const ip = lastHopIp(get('x-forwarded-for')) || get('x-real-ip')?.trim() || 'unknown'
+    const ip = trustedHeaderIp(get) || lastHopIp(get('x-forwarded-for')) || get('x-real-ip')?.trim() || 'unknown'
     return consume(ip, routeKey, opts) !== null
   } catch {
     return false // FAIL-OPEN — same contract as rateLimit().
@@ -163,4 +204,5 @@ export function resolveClientIp(req: Request): string {
 /** Test-only: reset the in-memory windows between cases. */
 export function __resetRateLimit(): void {
   WINDOWS.clear()
+  warnedTrustedHeader.clear()
 }
