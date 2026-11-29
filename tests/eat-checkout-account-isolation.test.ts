@@ -791,7 +791,13 @@ describe('the checkout page really implements this', () => {
   it('setStage is scope-bound: a closure created in a render can only touch a record still carrying that render\'s stamp', () => {
     expect(src).toMatch(/const setStage = \(next: Stage\) =>\s*\n?\s*setScoped\(\(cur\) => \(cur\.stamp !== null && cur\.stamp === checkoutStamp \? \{ \.\.\.cur, stage: next \} : cur\)\)/)
     // the confirm-email effect reads the GATED stage (derived), not the raw record
-    expect(src).toMatch(/if \(stage !== 'paid' \|\| confirmFiredRef\.current \|\| !orderId\) return/)
+    expect(src).toMatch(/const confirmKey = confirmationAttemptKey\(stage, checkoutStamp, orderId\)/)
+    expect(src).toMatch(/if \(!shouldTriggerConfirmation\(confirmAttemptedRef\.current, confirmKey\)\) return/)
+    expect(src).toMatch(/confirmAttemptedRef\.current\.add\(confirmKey\)/)
+    expect(src).toMatch(/if \(!acknowledged\) confirmAttemptedRef\.current\.delete\(confirmKey\)/)
+    expect(src).toContain('canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp)')
+    expect(src).toMatch(/useEffect\(\(\) => \{ activeConfirmScopeRef\.current = checkoutStamp \}, \[checkoutStamp\]\)/)
+    expect(src).toMatch(/\}, \[stage, orderId, checkoutStamp\]\)/)
   })
 
   it('POST /pay is bound to the scope generation captured at click time, adopted only into a same-stamp record', () => {

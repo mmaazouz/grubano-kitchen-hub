@@ -1,4 +1,5 @@
 'use client'
+import { confirmationAttemptKey, shouldTriggerConfirmation, canContinueConfirmation } from '@/lib/eat-confirm-scope'
 import { orderRef } from '@/lib/order-ref'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -283,24 +284,45 @@ export default function CheckoutPage() {
   }
 
   // ── Server-side confirmation email (webhook race → bounded retries) ─────────
-  const confirmFiredRef = useRef(false)
+  const confirmAttemptedRef = useRef<Set<string>>(new Set())
+  // Changed on actual account/order scope transitions, NOT by effect cleanup.
+  // React StrictMode can replay an effect for the same key: it must not kill
+  // the webhook-race retries already running for that exact paid order.
+  const activeConfirmScopeRef = useRef(checkoutStamp)
+  useEffect(() => { activeConfirmScopeRef.current = checkoutStamp }, [checkoutStamp])
   useEffect(() => {
-    if (stage !== 'paid' || confirmFiredRef.current || !orderId) return
-    confirmFiredRef.current = true
-    let cancelled = false
+    const confirmKey = confirmationAttemptKey(stage, checkoutStamp, orderId)
+    if (!shouldTriggerConfirmation(confirmAttemptedRef.current, confirmKey)) return
+    if (!confirmKey) return
+    confirmAttemptedRef.current.add(confirmKey)
     ;(async () => {
-      for (let attempt = 0; attempt < 5 && !cancelled; attempt++) {
-        try {
-          const r = await fetch(`/api/orders/${orderId}/confirm`, { method: 'POST' })
-          if (!r.ok) break
-          const d = await r.json() as { paymentStatus: string | null; emailSent: boolean }
-          if (d.paymentStatus === 'paid') break // email sent (or already sent)
-        } catch { /* best-effort */ }
-        await new Promise((res) => setTimeout(res, 2000))
+      let acknowledged = false
+      try {
+        for (let attempt = 0; attempt < 5 &&
+          canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp); attempt++) {
+          try {
+            const r = await fetch(`/api/orders/${orderId}/confirm`, { method: 'POST' })
+            if (!canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp) || !r.ok) break
+            const d = await r.json() as { paymentStatus: string | null; emailSent: boolean }
+            if (!canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp)) break
+            if (d.paymentStatus === 'paid') {
+              acknowledged = true
+              break // server enforces ownership and deduplicates dispatch
+            }
+          } catch { /* best-effort */ }
+          if (canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp)) {
+            await new Promise((res) => setTimeout(res, 2000))
+          }
+        }
+      } finally {
+        // In-flight keys remain claimed until their request settles, even on
+        // StrictMode effect replay. Failed/cancelled runs release their key.
+        if (!acknowledged) confirmAttemptedRef.current.delete(confirmKey)
       }
     })()
-    return () => { cancelled = true }
-  }, [stage, orderId])
+    // No cleanup cancellation: the active-scope guard handles account changes.
+    // For an unmount, the bounded idempotent server poll may still finish.
+  }, [stage, orderId, checkoutStamp])
 
   // ── Formatting ──────────────────────────────────────────────────────────────
   const fmt = useMemo(
