@@ -1,5 +1,6 @@
 'use client'
 import { confirmationAttemptKey, shouldTriggerConfirmation, canContinueConfirmation } from '@/lib/eat-confirm-scope'
+import { runConfirmationPoll } from '@/lib/eat-confirm-loop'
 import { orderRef } from '@/lib/order-ref'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -298,25 +299,19 @@ export default function CheckoutPage() {
     ;(async () => {
       let acknowledged = false
       try {
-        for (let attempt = 0; attempt < 5 &&
-          canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp); attempt++) {
-          try {
+        acknowledged = await runConfirmationPoll({
+          isCurrent: () => canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp),
+          send: async () => {
             const r = await fetch(`/api/orders/${orderId}/confirm`, { method: 'POST' })
-            if (!canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp) || !r.ok) break
+            if (!r.ok) return { ok: false, status: r.status }
             const d = await r.json() as { paymentStatus: string | null; emailSent: boolean }
-            if (!canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp)) break
-            if (d.paymentStatus === 'paid') {
-              acknowledged = true
-              break // server enforces ownership and deduplicates dispatch
-            }
-          } catch { /* best-effort */ }
-          if (canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp)) {
-            await new Promise((res) => setTimeout(res, 2000))
-          }
-        }
+            return { ok: true, status: r.status, paymentStatus: d.paymentStatus }
+          },
+          sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
+        })
       } finally {
-        // In-flight keys remain claimed until their request settles, even on
-        // StrictMode effect replay. Failed/cancelled runs release their key.
+        // Markers remain claimed through an in-flight request, even across
+        // StrictMode effect replays. Server enforces ownership and deduplicates.
         if (!acknowledged) confirmAttemptedRef.current.delete(confirmKey)
       }
     })()

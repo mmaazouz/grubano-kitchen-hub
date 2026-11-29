@@ -796,6 +796,8 @@ describe('the checkout page really implements this', () => {
     expect(src).toMatch(/confirmAttemptedRef\.current\.add\(confirmKey\)/)
     expect(src).toMatch(/if \(!acknowledged\) confirmAttemptedRef\.current\.delete\(confirmKey\)/)
     expect(src).toContain('canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp)')
+    expect(src).toContain('acknowledged = await runConfirmationPoll({')
+    expect(src).toContain('if (!r.ok) return { ok: false, status: r.status }')
     expect(src).toMatch(/useEffect\(\(\) => \{ activeConfirmScopeRef\.current = checkoutStamp \}, \[checkoutStamp\]\)/)
     expect(src).toMatch(/\}, \[stage, orderId, checkoutStamp\]\)/)
   })

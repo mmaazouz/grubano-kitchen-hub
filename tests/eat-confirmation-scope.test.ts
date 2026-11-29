@@ -7,6 +7,7 @@ describe('Checkout confirmation re-arm on identity/order change (R76)', () => {
   it('does not confirm in loading/error or without a scoped identity', () => {
     expect(confirmationAttemptKey('loading', 'session-A', 'order-1')).toBeNull()
     expect(confirmationAttemptKey('error', 'session-A', 'order-1')).toBeNull()
+    expect(confirmationAttemptKey('already-paid', 'session-A', 'order-1')).toBeNull()
     expect(confirmationAttemptKey('paid', null, 'order-1')).toBeNull()
     expect(confirmationAttemptKey('paid', 'session-A', '')).toBeNull()
   })
