@@ -790,16 +790,15 @@ describe('the checkout page really implements this', () => {
 
   it('setStage is scope-bound: a closure created in a render can only touch a record still carrying that render\'s stamp', () => {
     expect(src).toMatch(/const setStage = \(next: Stage\) =>\s*\n?\s*setScoped\(\(cur\) => \(cur\.stamp !== null && cur\.stamp === checkoutStamp \? \{ \.\.\.cur, stage: next \} : cur\)\)/)
-    // the confirm-email effect reads the GATED stage (derived), not the raw record
-    expect(src).toMatch(/const confirmKey = confirmationAttemptKey\(stage, checkoutStamp, orderId\)/)
-    expect(src).toMatch(/if \(!shouldTriggerConfirmation\(confirmAttemptedRef\.current, confirmKey\)\) return/)
-    expect(src).toMatch(/confirmAttemptedRef\.current\.add\(confirmKey\)/)
-    expect(src).toMatch(/if \(!acknowledged\) confirmAttemptedRef\.current\.delete\(confirmKey\)/)
-    expect(src).toContain('canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp)')
-    expect(src).toContain('acknowledged = await runConfirmationPoll({')
-    expect(src).toContain('if (!r.ok) return { ok: false, status: r.status }')
-    expect(src).toMatch(/useEffect\(\(\) => \{ activeConfirmScopeRef\.current = checkoutStamp \}, \[checkoutStamp\]\)/)
-    expect(src).toMatch(/\}, \[stage, orderId, checkoutStamp\]\)/)
+    // The page uses the actual shared hook that R82 executes in Chrome.
+    expect(src).toContain('useCheckoutConfirmation({ stage, checkoutStamp, orderId })')
+    const hook = executable(read('lib/use-checkout-confirmation.ts'))
+    expect(hook).toContain('confirmationAttemptKey(stage, checkoutStamp, orderId)')
+    expect(hook).toContain('attempted.current.add(key)')
+    expect(hook).toContain('acknowledged = await runConfirmationPoll({')
+    expect(hook).toContain('canContinueConfirmation(activeScope.current, checkoutStamp)')
+    expect(hook).toContain('if (!acknowledged) attempted.current.delete(key)')
+
   })
 
   it('POST /pay is bound to the scope generation captured at click time, adopted only into a same-stamp record', () => {

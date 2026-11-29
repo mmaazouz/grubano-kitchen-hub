@@ -1,6 +1,5 @@
 'use client'
-import { confirmationAttemptKey, shouldTriggerConfirmation, canContinueConfirmation } from '@/lib/eat-confirm-scope'
-import { runConfirmationPoll } from '@/lib/eat-confirm-loop'
+import { useCheckoutConfirmation } from '@/lib/use-checkout-confirmation'
 import { orderRef } from '@/lib/order-ref'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -285,39 +284,7 @@ export default function CheckoutPage() {
   }
 
   // ── Server-side confirmation email (webhook race → bounded retries) ─────────
-  const confirmAttemptedRef = useRef<Set<string>>(new Set())
-  // Changed on actual account/order scope transitions, NOT by effect cleanup.
-  // React StrictMode can replay an effect for the same key: it must not kill
-  // the webhook-race retries already running for that exact paid order.
-  const activeConfirmScopeRef = useRef(checkoutStamp)
-  useEffect(() => { activeConfirmScopeRef.current = checkoutStamp }, [checkoutStamp])
-  useEffect(() => {
-    const confirmKey = confirmationAttemptKey(stage, checkoutStamp, orderId)
-    if (!shouldTriggerConfirmation(confirmAttemptedRef.current, confirmKey)) return
-    if (!confirmKey) return
-    confirmAttemptedRef.current.add(confirmKey)
-    ;(async () => {
-      let acknowledged = false
-      try {
-        acknowledged = await runConfirmationPoll({
-          isCurrent: () => canContinueConfirmation(activeConfirmScopeRef.current, checkoutStamp),
-          send: async () => {
-            const r = await fetch(`/api/orders/${orderId}/confirm`, { method: 'POST' })
-            if (!r.ok) return { ok: false, status: r.status }
-            const d = await r.json() as { paymentStatus: string | null; emailSent: boolean }
-            return { ok: true, status: r.status, paymentStatus: d.paymentStatus }
-          },
-          sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
-        })
-      } finally {
-        // Markers remain claimed through an in-flight request, even across
-        // StrictMode effect replays. Server enforces ownership and deduplicates.
-        if (!acknowledged) confirmAttemptedRef.current.delete(confirmKey)
-      }
-    })()
-    // No cleanup cancellation: the active-scope guard handles account changes.
-    // For an unmount, the bounded idempotent server poll may still finish.
-  }, [stage, orderId, checkoutStamp])
+  useCheckoutConfirmation({ stage, checkoutStamp, orderId })
 
   // ── Formatting ──────────────────────────────────────────────────────────────
   const fmt = useMemo(
