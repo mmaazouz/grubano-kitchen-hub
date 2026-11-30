@@ -15,6 +15,7 @@ const db = vi.hoisted(() => ({
   supplierProfile:    { findUnique: vi.fn() },
   logisticsProfile:   { findUnique: vi.fn() },
   prestataireProfile: { findUnique: vi.fn() },
+  creator:            { findUnique: vi.fn() },
   account:            { findFirst: vi.fn() },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -61,6 +62,7 @@ beforeEach(() => {
   db.supplierProfile.findUnique.mockResolvedValue(null)
   db.logisticsProfile.findUnique.mockResolvedValue(null)
   db.prestataireProfile.findUnique.mockResolvedValue(null)
+  db.creator.findUnique.mockResolvedValue(null)
   db.account.findFirst.mockResolvedValue(null)
   ;(getServerSession as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ user: { id: 'op1' } })
   otp.issueEmailOtp.mockResolvedValue({ ok: true, code: '123456' })
@@ -88,6 +90,34 @@ describe('lib/email-change — eligibility scope guard', () => {
   it('OAuth-linked (Account row) → unsupported', async () => {
     db.account.findFirst.mockResolvedValueOnce({ id: 'acc1' })
     expect(await checkEmailChangeEligibility('op1')).toEqual({ ok: false, reason: 'unsupported_account' })
+  })
+  it('creator primary role → unsupported (Creator.email @unique = orphan risk)', async () => {
+    db.operator.findUnique.mockResolvedValueOnce({ id: 'op1', email: 'c@x.com', role: 'creator' })
+    expect(await checkEmailChangeEligibility('op1')).toEqual({ ok: false, reason: 'unsupported_account' })
+  })
+  it('multi-role: Creator row owned by the email → unsupported, whatever Operator.role is', async () => {
+    db.operator.findUnique.mockResolvedValueOnce({ id: 'op1', email: 'old@x.com', role: 'restaurant' })
+    db.creator.findUnique.mockResolvedValueOnce({ id: 'cr1' })
+    expect(await checkEmailChangeEligibility('op1')).toEqual({ ok: false, reason: 'unsupported_account' })
+    expect(db.creator.findUnique).toHaveBeenCalledWith({ where: { email: 'old@x.com' }, select: { id: true } })
+  })
+  it('creator DB lookup error → unsupported (fail-closed, never "profile absent")', async () => {
+    db.creator.findUnique.mockRejectedValueOnce(new Error('db down'))
+    expect(await checkEmailChangeEligibility('op1')).toEqual({ ok: false, reason: 'unsupported_account' })
+  })
+  it.each([
+    ['supplierProfile',    () => db.supplierProfile.findUnique.mockRejectedValueOnce(new Error('db down'))],
+    ['logisticsProfile',   () => db.logisticsProfile.findUnique.mockRejectedValueOnce(new Error('db down'))],
+    ['prestataireProfile', () => db.prestataireProfile.findUnique.mockRejectedValueOnce(new Error('db down'))],
+    ['account',            () => db.account.findFirst.mockRejectedValueOnce(new Error('db down'))],
+  ])('%s query failure → unsupported_account (fail-closed)', async (_name, arm) => {
+    arm()
+    expect(await checkEmailChangeEligibility('op1')).toEqual({ ok: false, reason: 'unsupported_account' })
+  })
+  it('legitimate consumer: every membership lookup clean (null) → still eligible', async () => {
+    const r = await checkEmailChangeEligibility('op1')
+    expect(r).toEqual({ ok: true, email: 'old@x.com', role: 'consumer' })
+    expect(db.creator.findUnique).toHaveBeenCalledWith({ where: { email: 'old@x.com' }, select: { id: true } })
   })
 })
 
@@ -151,6 +181,14 @@ describe('lib/email-change — token mint + atomic consume', () => {
     expect(r).toEqual({ ok: false, reason: 'invalid' })
     const mutated = db.operator.updateMany.mock.calls.some((c) => c[0].data.email !== undefined)
     expect(mutated).toBe(false) // only the best-effort pending-clear ran; email was NEVER changed
+  })
+  it('creator lookup fails at confirm → invalid, NO email mutation (fail-closed gate)', async () => {
+    const secret = 'deadbeef'
+    db.operator.findUnique.mockResolvedValueOnce({ id: 'op1', email: 'old@x.com', pendingEmail: 'new@x.com', pendingEmailTokenHash: sha256(secret), pendingEmailTokenExpiry: future() })
+    db.creator.findUnique.mockRejectedValueOnce(new Error('db down')) // eligibility re-check cannot read Creator
+    expect(await consumeEmailChange(`op1.${secret}`)).toEqual({ ok: false, reason: 'invalid' })
+    const mutated = db.operator.updateMany.mock.calls.some((c) => c[0].data.email !== undefined)
+    expect(mutated).toBe(false)
   })
 
   it('domainAcceptsMail true when MX resolves', async () => {
@@ -241,6 +279,12 @@ describe('route: request', () => {
   it('ineligible → 403', async () => {
     db.account.findFirst.mockResolvedValueOnce({ id: 'acc1' })  // OAuth
     expect((await requestPOST(fakeReq({ newEmail: 'n@x.com', currentEmailCode: '1' }))).status).toBe(403)
+  })
+  it('creator lookup fails → 403, NO pending stored, NO link emailed (fail-closed)', async () => {
+    db.creator.findUnique.mockRejectedValueOnce(new Error('db down'))
+    expect((await requestPOST(fakeReq({ newEmail: 'new@x.com', currentEmailCode: '123456' }))).status).toBe(403)
+    expect(db.operator.update).not.toHaveBeenCalled()
+    expect(tx.sendEmailChangeLink).not.toHaveBeenCalled()
   })
 })
 

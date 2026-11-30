@@ -20,8 +20,9 @@ import { sha256, safeEqualHex, parseVerificationToken } from '@/lib/partner-veri
 //      sent to the NEW address; clicking it both proves possession and triggers the mutation.
 //   3. UNIQUENESS — pre-checked anti-enum at request, BACKSTOPPED by the @unique constraint at
 //      mutation (P2002 → clean abort, current email kept).
-//   4. SCOPE — v1 excludes accounts whose partner profile is keyed by the shared email
-//      (supplier/logistics/prestataire → orphan risk) and OAuth-linked accounts.
+//   4. SCOPE — v1 excludes accounts whose partner/creator profile is keyed by the shared email
+//      (supplier/logistics/prestataire/creator → orphan risk) and OAuth-linked accounts.
+//      FAIL-CLOSED: any DB failure while checking those memberships → refused (never "absent").
 //
 // ⭐ The CURRENT email is ALWAYS read from the DB (by operator id), NEVER from the JWT
 //    (token.email can be stale after a prior change). Login keys on operator.email, which is
@@ -38,9 +39,9 @@ export function isEmailChangeEnabled(): boolean {
 export const normEmail = (e: string): string => (e ?? '').trim().toLowerCase()
 
 // Roles whose business profile is linked to the Operator BY THE SHARED EMAIL (not by FK):
-// SupplierProfile/LogisticsProfile/PrestataireProfile.email @unique. Changing Operator.email
+// SupplierProfile/LogisticsProfile/PrestataireProfile/Creator.email @unique. Changing Operator.email
 // alone would orphan them → EXCLUDED from v1 (a v2 would sync those rows in one transaction).
-const EMAIL_KEYED_ROLES = new Set(['supplier', 'logistics', 'prestataire'])
+const EMAIL_KEYED_ROLES = new Set(['supplier', 'logistics', 'prestataire', 'creator'])
 
 export type EligibilityResult =
   | { ok: true; email: string; role: string }
@@ -59,15 +60,23 @@ export async function checkEmailChangeEligibility(operatorId: string): Promise<E
   if (!op) return { ok: false, reason: 'not_found' }
   if (EMAIL_KEYED_ROLES.has(op.role)) return { ok: false, reason: 'unsupported_account' }
 
-  // Belt-and-braces: a multi-role account that ALSO owns an email-keyed profile, or any
-  // OAuth-linked account (an Account row exists — CredentialsProvider creates none).
-  const [sup, log, pre, oauth] = await Promise.all([
-    prisma.supplierProfile.findUnique({ where: { email: op.email }, select: { id: true } }).catch(() => null),
-    prisma.logisticsProfile.findUnique({ where: { email: op.email }, select: { id: true } }).catch(() => null),
-    prisma.prestataireProfile.findUnique({ where: { email: op.email }, select: { id: true } }).catch(() => null),
-    prisma.account.findFirst({ where: { userId: op.id }, select: { id: true } }).catch(() => null),
-  ])
-  if (sup || log || pre || oauth) return { ok: false, reason: 'unsupported_account' }
+  // Belt-and-braces: a multi-role account that ALSO owns an email-keyed profile (incl. a Creator row,
+  // whatever Operator.role says), or any OAuth-linked account (an Account row exists — CredentialsProvider
+  // creates none). FAIL-CLOSED: a read error is NOT "profile absent" → refuse, never mutate.
+  let linked: boolean
+  try {
+    const [sup, log, pre, cre, oauth] = await Promise.all([
+      prisma.supplierProfile.findUnique({ where: { email: op.email }, select: { id: true } }),
+      prisma.logisticsProfile.findUnique({ where: { email: op.email }, select: { id: true } }),
+      prisma.prestataireProfile.findUnique({ where: { email: op.email }, select: { id: true } }),
+      prisma.creator.findUnique({ where: { email: op.email }, select: { id: true } }),
+      prisma.account.findFirst({ where: { userId: op.id }, select: { id: true } }),
+    ])
+    linked = Boolean(sup || log || pre || cre || oauth)
+  } catch {
+    linked = true
+  }
+  if (linked) return { ok: false, reason: 'unsupported_account' }
   return { ok: true, email: op.email, role: op.role }
 }
 
