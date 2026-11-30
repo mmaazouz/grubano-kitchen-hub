@@ -65,9 +65,13 @@ describe('(3) success = the SAME path as the card in /eat', () => {
   })
 
   it('setStage(paid) drives the EXISTING confirm-poll + tracking nav (unchanged behaviour)', () => {
-    expect(/stage !== 'paid'/.test(co)).toBe(true) // confirm-poll fires on the paid stage
-    expect(/fetch\(`\/api\/orders\/\$\{orderId\}\/confirm`,\s*\{\s*method:\s*'POST'\s*\}\)/.test(co)).toBe(true)
-    expect(/router\.push\(`\/eat\/track\//.test(co)).toBe(true)
+    const hook = stripComments(read('lib/use-checkout-confirmation.ts'))
+    const scope = stripComments(read('lib/eat-confirm-scope.ts'))
+    expect(co).toContain('useCheckoutConfirmation({ stage, checkoutStamp, orderId })')
+    expect(/stage !== 'paid'/.test(scope)).toBe(true) // the extracted gate triggers on paid only
+    expect(/if\s*\(stage !== 'paid' \|\| !scopeStamp \|\| !orderId\) return null/.test(scope)).toBe(true)
+    expect(/fetch\(`\/api\/orders\/\$\{orderId\}\/confirm`,\s*\{\s*method:\s*'POST'\s*\}\)/.test(hook)).toBe(true)
+    expect(co).toContain('<Link className="track-btn" href={`/eat/track/${order.id}`}>')
   })
 
   it('the wallet fires onPaid ONLY after a successful confirmation (never on fail / 3DS-fail)', () => {

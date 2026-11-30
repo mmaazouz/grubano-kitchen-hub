@@ -17,7 +17,13 @@
 //   (b) sert les points d'entrée Stripe REST, en DEUX temps (pendant la fenêtre / après fermeture) ;
 //   (c) horodate chaque écriture de `.env.local` et de `tmp/restart.txt` (ENVWRITE / RESTART) : les
 //       tests jugent l'ÉTAT DISQUE, pas une sonde ;
-//   (d) LÈVE sur tout appel réseau inattendu ou tout appel Stripe qui ne serait pas un GET.
+//   (d) LÈVE sur tout appel réseau inattendu ou tout appel Stripe qui ne serait pas un GET ;
+//   (e) FAIT HÉRITER ce même faux monde au petit-enfant que l'opérateur lance (le neutraliseur de
+//       sauvegardes, via lib/phase2-refund-gate → phase2-backup-neutralize.js, spawnSync avec un env
+//       volontairement réduit SANS NODE_OPTIONS ni `-r`) : `child_process.spawnSync` est enveloppé DANS LE
+//       PRÉCHARGEMENT (donc dans la fixture seulement, jamais dans le code applicatif) pour réinjecter
+//       `-r preload.js`. Tout AUTRE descendant (spawn/exec/fork/autre script) et toute connexion socket
+//       réelle LÈVENT et laissent une ligne NETVIOLATION qui fait échouer le test.
 // Rien ne sort de la machine.
 import { describe, it, expect, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -117,6 +123,27 @@ fs.writeFileSync = function (file, data, ...rest) {
   if (f === path.resolve(RESTART)) log('RESTART ' + Date.now())
 }
 
+// (e) DESCENDANTS : le seul petit-enfant légitime est le neutraliseur, relancé AVEC ce même préchargement
+// (même racine, même net.json ⇒ même faux fetch). Tout le reste est une violation, jamais un réseau réel.
+const cp = require('child_process'), nodeNet = require('net')
+const SELF = __filename
+const violate = (what) => { log('NETVIOLATION ' + what); throw new Error('TEST VIOLATION: ' + what) }
+const realSpawnSync = cp.spawnSync
+cp.spawnSync = function (file, args, opts) {
+  const argv = Array.isArray(args) ? args.slice() : []
+  const options = Object.assign({}, (Array.isArray(args) ? opts : args) || {})
+  if (file !== process.execPath || !argv.length || path.basename(String(argv[0])) !== 'phase2-backup-neutralize.js') violate('unexpected child process ' + String(file) + ' ' + argv.join(' '))
+  const env = Object.assign({}, options.env || process.env)
+  if (env.PHASE2_APP_ROOT !== ROOT) violate('child launched outside the fake-world root')
+  if (env.NODE_OPTIONS) violate('child launched with NODE_OPTIONS')
+  env.PHASE2_TEST_CHILD = '1'
+  options.env = env
+  log('CHILDSPAWN ' + Date.now())
+  return realSpawnSync.call(cp, file, ['-r', SELF].concat(argv), options)
+}
+for (const k of ['spawn', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) cp[k] = function () { violate('child_process.' + k + ' is not allowed in the fixture') }
+nodeNet.Socket.prototype.connect = function () { violate('real socket connection attempted') }
+
 const appearNow = (ap) => {
   if (appeared) return
   appeared = true
@@ -137,7 +164,12 @@ globalThis.fetch = async (input, init) => {
       if (isOpen && net.sigtermAfterOpenProbes && ++openProbes === net.sigtermAfterOpenProbes) setTimeout(() => { log('SIGTERM ' + Date.now()); process.emit('SIGTERM') }, 0)
       return isOpen ? res(401, { error: 'Non autorisé' }) : res(403, { error: 'x', gated: true })
     }
-    if (url.pathname === '/api/admin/refunds/run') return refundsOpen() ? res(401, { error: 'Non autorisé' }) : res(403, { error: 'x', gated: true })
+    if (url.pathname === '/api/admin/refunds/run') {
+      // childRefundsOpen = CONTRÔLE NÉGATIF : seule la sonde du neutraliseur (petit-enfant) voit la gate ouverte.
+      const isOpen = refundsOpen() || (!!net.childRefundsOpen && process.env.PHASE2_TEST_CHILD === '1')
+      log('REFUNDPROBE ' + (isOpen ? 'OPEN' : 'CLOSED') + ' ' + process.pid + ' ' + Date.now())
+      return isOpen ? res(401, { error: 'Non autorisé' }) : res(403, { error: 'x', gated: true })
+    }
   }
   if (url.host === 'api.stripe.com') {
     if (method !== 'GET') throw new Error('TEST VIOLATION: non-GET Stripe call ' + method + ' ' + url.pathname)
@@ -209,7 +241,8 @@ function mkRoot(o: { env?: string; db?: Db; net?: Row; withNextEnv?: boolean; lo
 const NET_ALLOW = [
   /^GET app\.grubano\.com\/version\.json$/, /^POST app\.grubano\.com\/api\/claims$/, /^POST app\.grubano\.com\/api\/admin\/refunds\/run$/,
   new RegExp('^GET api\\.stripe\\.com/v1/(refunds|balance|payment_intents/' + PI_ID + '|accounts/' + DEST + ')$'),
-  /^(APPEARED|DBRESOLVED|RESTART|SIGTERM|ENVWRITEFAIL) \d+$/, /^CLAIMSPROBE (OPEN|CLOSED) \d+$/, /^ENVWRITE \d+ /,
+  /^(APPEARED|DBRESOLVED|RESTART|SIGTERM|ENVWRITEFAIL|CHILDSPAWN) \d+$/, /^CLAIMSPROBE (OPEN|CLOSED) \d+$/, /^ENVWRITE \d+ /,
+  /^REFUNDPROBE (OPEN|CLOSED) \d+ \d+$/,
 ]
 
 function runOp(root: string, mode: 'precheck' | 'window', envOver: Record<string, string> = {}) {
@@ -231,8 +264,11 @@ function runOp(root: string, mode: 'precheck' | 'window', envOver: Record<string
   // Débogage : SHOW_OP_OUT=1 imprime la sortie RÉELLE de l'opérateur et son journal.
   if (process.env.SHOW_OP_OUT) console.log(out + '\n--- net.log ---\n' + netLog)
   expect(out).not.toMatch(/TEST VIOLATION/)
+  expect(netLog, 'violation de fixture (descendant ou socket réel)').not.toMatch(/NETVIOLATION/)
   for (const l of netLog.split('\n').filter(Boolean)) expect(NET_ALLOW.some((re) => re.test(l)), 'appel hors liste blanche : ' + l).toBe(true)
   const lines = netLog.split('\n').filter(Boolean)
+  // Sondes de la gate refunds : le processus principal (r.pid) ET le petit-enfant neutraliseur (autre pid).
+  const refundProbes = lines.filter((l) => l.startsWith('REFUNDPROBE ')).map((l) => { const [, state, pid, ts] = l.split(' '); return { state, pid: Number(pid), ts: Number(ts) } })
   const stamp = (prefix: string) => lines.filter((l) => l.startsWith(prefix + ' ')).map((l) => Number(l.split(' ')[1]))
   const envWrites = lines.filter((l) => l.startsWith('ENVWRITE ')).map((l) => {
     const [, ts, ...kv] = l.split(' ')
@@ -240,6 +276,10 @@ function runOp(root: string, mode: 'precheck' | 'window', envOver: Record<string
   })
   return {
     status: r.status, out, netLog, t0, envWrites,
+    pid: r.pid,
+    childSpawns: lines.filter((l) => l.startsWith('CHILDSPAWN ')).length,
+    childProbes: refundProbes.filter((p) => p.pid !== r.pid),
+    mainProbes: refundProbes.filter((p) => p.pid === r.pid),
     appeared: stamp('APPEARED')[0], dbResolved: stamp('DBRESOLVED')[0], restarts: stamp('RESTART'),
     envAfter: fs.readFileSync(path.join(root, '.env.local'), 'utf8'),
     lockExists: fs.existsSync(path.join(root, 'home', '.grubano', 'phase2-operator.lock')),
