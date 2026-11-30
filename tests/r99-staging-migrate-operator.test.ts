@@ -63,9 +63,15 @@ interface FakeState {
   amounts: Row[]
   counts: Record<string, number>
   baks: string[]
+  bakCounts?: Record<string, number>
+  bakCountOverride?: number
   failOn?: string
   failConnect?: boolean
+  failMsg?: string
+  lockWait?: number | null
   onAmountsExported?: () => void
+  onSpeExported?: () => void
+  onRenamed?: (bak: string) => void
 }
 function fakeDb(init: Partial<FakeState> = {}) {
   const st: FakeState = {
@@ -73,12 +79,15 @@ function fakeDb(init: Partial<FakeState> = {}) {
     counts: { ServiceInvoice: 3, Order: 5 }, baks: [], ...init,
   }
   const ddl: string[] = []
+  const executed: string[] = []
   const queries: string[] = []
   return {
-    st, ddl, queries,
+    st, ddl, queries, executed,
     async connect() { if (st.failConnect) throw new Error("Authentication failed against database server at `127.0.0.1`, the provided database credentials for `u` are not valid") },
     async query(sql: string, ...p: unknown[]) {
       queries.push(sql)
+      { const m = /^SET SESSION lock_wait_timeout = (\d+)$/.exec(sql); if (m) { st.lockWait = Number(m[1]); return [] } }
+      if (/@@SESSION\.lock_wait_timeout/.test(sql)) return [{ v: BigInt(st.lockWait ?? 86400) }]
       if (/SELECT DATABASE\(\)/.test(sql)) return [{ db: st.liveDb, host: 'fakehost', version: '11.4.2-MariaDB', port: 33999 }]
       if (/information_schema\.TABLES/.test(sql) && /TABLE_NAME = \?/.test(sql)) return st.baks.filter((b) => b.toLowerCase() === String(p[1]).toLowerCase()).map((b) => ({ TABLE_NAME: b }))
       if (/information_schema\.TABLES/.test(sql)) {
@@ -92,17 +101,21 @@ function fakeDb(init: Partial<FakeState> = {}) {
       }
       if (/COUNT\(\*\) AS n FROM `StripePaymentException`/.test(sql)) return [{ n: BigInt(st.speRows.length) }]
       if (/COUNT\(\*\) AS n FROM `ServiceInvoice` WHERE/.test(sql)) return [{ n: BigInt(st.amounts.length) }]
+      { const m = /^SELECT COUNT\(\*\) AS n FROM `(StripePaymentException_r99bak_\d{14})`$/.exec(sql); if (m) return [{ n: BigInt(st.bakCountOverride ?? st.bakCounts?.[m[1]] ?? 0) }] }
       if (/COUNT\(\*\) AS n FROM `(\w+)`/.test(sql)) return [{ n: BigInt(st.counts[/FROM `(\w+)`/.exec(sql)![1]] ?? 0) }]
-      if (/FROM `StripePaymentException` ORDER BY `firstSeenAt`/.test(sql)) return st.speRows
+      if (/FROM `StripePaymentException` ORDER BY `firstSeenAt`/.test(sql)) { const r = [...st.speRows]; st.onSpeExported?.(); return r }
       if (/SELECT `id`, `stripeCheckoutAmountCents`/.test(sql)) { const r = [...st.amounts]; st.onAmountsExported?.(); return r }
       throw new Error('fake: unexpected query ' + sql)
     },
-    async exec(sql: string) {
+    async exec(rawSql: string) {
+      executed.push(rawSql)
+      const sql = rawSql.replace(/ WAIT \d+/, '') // canonical statement (the WAIT clause is asserted on `executed`)
       ddl.push(sql)
-      if (st.failOn && sql.includes(st.failOn)) throw new Error('simulated DDL failure')
+      if (st.failOn && sql.includes(st.failOn)) throw new Error(st.failMsg ?? 'simulated DDL failure')
       if (sql === op.SQL_ADD_COLUMN) st.siCol = SI_COL
       else if (sql === op.SQL_CREATE_TABLE) { st.speExists = true; st.speCols = speColumnRows(); st.speIdx = speIndexRows() }
       else if (/^RENAME TABLE `StripePaymentException` TO `(StripePaymentException_r99bak_\d{14})`$/.test(sql)) {
+        { const nm = /TO `([^`]+)`/.exec(sql)![1]; (st.bakCounts ||= {})[nm] = st.speRows.length; st.onRenamed?.(nm) }
         st.baks.push(/TO `([^`]+)`/.exec(sql)![1]); st.speExists = false; st.speCols = []; st.speIdx = []; st.speRows = []
       } else if (sql === op.SQL_DROP_COLUMN) { st.siCol = null; st.amounts = [] }
       return 0
@@ -471,14 +484,82 @@ describe('forward — dry-run default, apply, idempotence, failure convergence',
     const r = await run(db, baseEnv(CONFIRM))
     expect(r.code).toBe(op.EXIT.VERIFY)
   })
-  it('P2 — a ServiceInvoice count drift ⇒ exit 17 whose message never suggests a restore', async () => {
+  it('R106 — a ServiceInvoice count DECREASE ⇒ exit 17 whose message never suggests a restore', async () => {
     const db = fakeDb()
     const orig = db.exec.bind(db)
-    db.exec = async (sql: string) => { const r = await orig(sql); db.st.counts.ServiceInvoice = 4; return r }
+    db.exec = async (sql: string) => { const r = await orig(sql); db.st.counts.ServiceInvoice = 2; return r }
     const r = await run(db, baseEnv(CONFIRM))
     expect(r.code).toBe(op.EXIT.VERIFY)
+    expect(r.out).toMatch(/DECREASED 3→2/)
     expect(r.out).toMatch(/do NOT restore the backup; re-run in dry-run to inspect/)
     expect(r.out).not.toMatch(/restore from/)
+  })
+  it('R106 — GROWTH of ServiceInvoice during the apply (live app) ⇒ exit 0, PASS (APPLIED, WITH WARNINGS), WARN printed, DATABASE CHANGED stays YES', async () => {
+    const db = fakeDb()
+    const orig = db.exec.bind(db)
+    db.exec = async (sql: string) => { const r = await orig(sql); db.st.counts.ServiceInvoice = 9; return r }
+    const r = await run(db, baseEnv(CONFIRM))
+    expect(r.code).toBe(0); expect(r.result).toBe('PASS (APPLIED, WITH WARNINGS)')
+    expect(r.out).toMatch(/WARN: 6 ServiceInvoice row\(s\) written during the apply \(live app; 3→9\)/)
+    expect(r.out).toMatch(/ROW COUNT: 3→9/)
+    expect(db.ddl).toEqual([op.SQL_ADD_COLUMN, op.SQL_CREATE_TABLE])
+  })
+  it('R106 — a NON-EMPTY new StripePaymentException is a WARN (writer live ⇒ schema-before-code order violated) once the shape verified', async () => {
+    const db = fakeDb()
+    const orig = db.exec.bind(db)
+    db.exec = async (sql: string) => { const r = await orig(sql); if (sql === op.SQL_CREATE_TABLE) db.st.speRows = [{ id: 'x' }, { id: 'y' }]; return r }
+    const r = await run(db, baseEnv(CONFIRM))
+    expect(r.code).toBe(0); expect(r.result).toBe('PASS (APPLIED, WITH WARNINGS)')
+    expect(r.out).toMatch(/WARN: the new StripePaymentException already holds 2 row\(s\): a writer \(the R99 CODE\?\) is live, which contradicts the schema-BEFORE-code order/)
+  })
+  it('R106 — a non-empty new table does NOT mask a shape failure (still exit 17)', async () => {
+    const db = fakeDb()
+    const orig = db.exec.bind(db)
+    db.exec = async (sql: string) => { const r = await orig(sql); if (sql === op.SQL_CREATE_TABLE) { db.st.speRows = [{ id: 'x' }]; db.st.speIdx = db.st.speIdx.filter((x) => x.INDEX_NAME !== 'StripePaymentException_eventId_key') } return r }
+    expect((await run(db, baseEnv(CONFIRM))).code).toBe(op.EXIT.VERIFY)
+  })
+  it('R106 — LOCK WAIT: the session timeout is set (default 30, override 1..600) BEFORE any DDL and re-verified before each statement', async () => {
+    const db = fakeDb()
+    const seen: (number | null | undefined)[] = []
+    const orig = db.exec.bind(db)
+    db.exec = async (sql: string) => { seen.push(db.st.lockWait); return orig(sql) }
+    const r = await run(db, baseEnv(CONFIRM))
+    expect(r.code).toBe(0); expect(seen).toEqual([30, 30]); expect(r.out).toMatch(/session lock_wait_timeout = 30s/)
+    const db2 = fakeDb(); const s2: (number | null | undefined)[] = []
+    const o2 = db2.exec.bind(db2); db2.exec = async (sql: string) => { s2.push(db2.st.lockWait); return o2(sql) }
+    expect((await run(db2, baseEnv({ ...CONFIRM, R99_LOCK_WAIT_TIMEOUT: '3' }))).code).toBe(0); expect(s2).toEqual([3, 3])
+    const db3 = fakeDb(); await run(db3, baseEnv()); expect(db3.st.lockWait).toBeUndefined() // dry-run never touches the session
+  })
+  it('R106 — a connection that silently lost the session timeout is REFUSED before the DDL (no DDL without the timeout)', async () => {
+    const db = fakeDb()
+    const q0 = db.query.bind(db)
+    db.query = async (sql: string, ...p: unknown[]) => (/@@SESSION\.lock_wait_timeout/.test(sql) ? [{ v: BigInt(86400) }] : q0(sql, ...p))
+    const r = await run(db, baseEnv(CONFIRM))
+    expect(r.code).toBe(op.EXIT.DDL); expect(db.ddl).toEqual([]); expect(r.out).toMatch(/connection changed/)
+  })
+  it('R106 — bad R99_LOCK_WAIT_TIMEOUT (0, 601, abc, 1.5, -3, 1e2, 30s) ⇒ exit 10, nothing connected or issued', async () => {
+    for (const bad of ['0', '601', 'abc', '1.5', '-3', '1e2', '30s']) {
+      const db = fakeDb()
+      const r = await run(db, baseEnv({ ...CONFIRM, R99_LOCK_WAIT_TIMEOUT: bad }))
+      expect(r.code, bad).toBe(op.EXIT.CONFIG); expect(db.ddl).toEqual([]); expect(db.queries).toEqual([])
+    }
+    for (const ok of ['1', '600', '45']) expect((await run(fakeDb(), baseEnv({ ...CONFIRM, R99_LOCK_WAIT_TIMEOUT: ok }))).code).toBe(0)
+  })
+  it('R106 — error 1205 on the FIRST statement ⇒ exit 16, 0 applied, says which statement, safe-to-re-run + PROCESSLIST hint; a re-run converges', async () => {
+    const db = fakeDb(); db.st.failOn = 'ADD COLUMN'; db.st.failMsg = 'Invalid raw query. Raw query failed. Code: `1205`. Message: `Lock wait timeout exceeded; try restarting transaction`'
+    const r = await run(db, baseEnv({ ...CONFIRM, R99_LOCK_WAIT_TIMEOUT: '7' }))
+    expect(r.code).toBe(op.EXIT.DDL)
+    expect(r.out).toMatch(/LOCK WAIT TIMEOUT after 7s on statement 1\/2 \(ALTER TABLE/)
+    expect(r.out).toMatch(/0 statement\(s\) applied/); expect(r.out).toMatch(/safe to re-run once the blocking transaction ends/); expect(r.out).toMatch(/PROCESSLIST/)
+    expect(r.out).toMatch(/DATABASE CHANGED: NO/); expect(db.st.siCol).toBeNull(); expect(db.st.speExists).toBe(false)
+    db.st.failOn = undefined; db.ddl.length = 0
+    const r2 = await run(db, baseEnv(CONFIRM))
+    expect(r2.code).toBe(0); expect(db.ddl).toEqual([op.SQL_ADD_COLUMN, op.SQL_CREATE_TABLE])
+  })
+  it('R106 — error 1205 on the SECOND statement ⇒ exit 16, 1 applied (partial reported)', async () => {
+    const db = fakeDb(); db.st.failOn = 'CREATE TABLE'; db.st.failMsg = 'Lock wait timeout exceeded; try restarting transaction'
+    const r = await run(db, baseEnv(CONFIRM))
+    expect(r.code).toBe(op.EXIT.DDL); expect(r.out).toMatch(/statement 2\/2/); expect(r.out).toMatch(/1 statement\(s\) applied/); expect(r.out).toMatch(/DATABASE CHANGED: YES \(partial: 1\/2/)
   })
   it('P2 — a LIVE APP writing other tables (Order count moves) does NOT fail the run', async () => {
     const db = fakeDb()
@@ -511,7 +592,7 @@ describe('rollback — last resort: attested offline, RENAME not DROP, recount b
     const db = fakeDb(appliedState())
     const r = await run(db, baseEnv(), ['--rollback'])
     expect(r.code).toBe(0); expect(r.result).toMatch(/DRY-RUN/); expect(db.ddl).toEqual([])
-    expect(r.out).toMatch(/R99_APP_STOPPED=yes/); expect(r.out).toMatch(/RENAME TABLE `StripePaymentException` TO `StripePaymentException_r99bak_\d{14}`/)
+    expect(r.out).toMatch(/R99_APP_STOPPED=yes/); expect(r.out).toMatch(/RENAME TABLE `StripePaymentException` WAIT 30 TO `StripePaymentException_r99bak_\d{14}`/)
     expect(r.out).not.toMatch(/DROP TABLE/)
   })
   it('P2 — REFUSES (exit 10) a confirmed rollback without R99_APP_STOPPED=yes; "true"/"1"/"YES" do not count', async () => {
@@ -539,34 +620,76 @@ describe('rollback — last resort: attested offline, RENAME not DROP, recount b
     expect((await run(b, baseEnv(RB), ['--rollback'])).code).toBe(op.EXIT.SHAPE)
     expect(a.ddl).toEqual([]); expect(b.ddl).toEqual([])
   })
-  it('P2 — with rows + export: export written + read back FIRST; then DROP COLUMN, then RENAME (never DROP TABLE); the data is KEPT', async () => {
+  it('P2 — with rows + export: export written + read back FIRST; then RENAME, then DROP COLUMN last (never DROP TABLE); the data is KEPT', async () => {
     const exp = path.join(tmp, 'r99-export.json')
     const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a', eventId: 'evt_1', amountTotal: 500, firstSeenAt: '2026-11-30 10:00:00.000' }], amounts: [{ id: 'si1', stripeCheckoutAmountCents: 1200 }] })
     const orig = db.exec.bind(db)
     db.exec = async (sql: string) => { expect(fs.existsSync(exp)).toBe(true); return orig(sql) } // export precedes every DDL
     const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp }), ['--rollback'])
     expect(r.code).toBe(0); expect(r.result).toMatch(/ROLLED BACK/)
-    expect(db.ddl).toHaveLength(2); expect(db.ddl[0]).toBe(op.SQL_DROP_COLUMN); expect(db.ddl[1]).toMatch(RENAME)
+    expect(db.ddl).toHaveLength(2); expect(db.ddl[0]).toMatch(RENAME); expect(db.ddl[1]).toBe(op.SQL_DROP_COLUMN) // non-destructive RENAME first, DROP COLUMN LAST
     expect(db.ddl.join('\n')).not.toMatch(/DROP TABLE/)
     expect(db.st.baks).toHaveLength(1); expect(db.st.baks[0]).toMatch(/^StripePaymentException_r99bak_\d{14}$/)
     expect(r.out).toMatch(/TABLE KEPT AS: StripePaymentException_r99bak_\d{14}/)
     const j = JSON.parse(fs.readFileSync(exp, 'utf8'))
     expect(j.stripePaymentException).toHaveLength(1); expect(j.serviceInvoiceCheckoutAmounts[0].stripeCheckoutAmountCents).toBe(1200)
   })
-  it('P2 — RACE: a writer changes the column after the export ⇒ exit 15 BEFORE any DDL (table not renamed either)', async () => {
+  it('P2-1 — RACE: a writer changes the column after the export ⇒ exit 15 AFTER the non-destructive RENAME: column NOT dropped, no data deleted, honest message', async () => {
     const exp = path.join(tmp, 'r99-export.json')
     const db = fakeDb({ ...appliedState(), amounts: [{ id: 'si1', stripeCheckoutAmountCents: 1200 }] })
     db.st.onAmountsExported = () => { db.st.amounts.push({ id: 'si2', stripeCheckoutAmountCents: 700 }) }
     const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp }), ['--rollback'])
-    expect(r.code).toBe(op.EXIT.ROLLBACK_DATA); expect(db.ddl).toEqual([]); expect(db.st.speExists).toBe(true); expect(db.st.siCol).not.toBeNull()
+    expect(r.code).toBe(op.EXIT.ROLLBACK_DATA); expect(db.ddl).toHaveLength(1); expect(db.ddl[0]).toMatch(RENAME)
+    expect(db.st.siCol).not.toBeNull(); expect(db.st.amounts).toHaveLength(2) // the column and its values are intact
+    expect(db.st.baks).toHaveLength(1)
     expect(r.out).toMatch(/changed since the export/)
+    expect(r.out).toMatch(/table already renamed to StripePaymentException_r99bak_\d{14}, column NOT dropped, no data deleted; re-run rollback with a NEW R99_ROLLBACK_EXPORT path to finish/)
+    expect(r.out).toMatch(/DATABASE CHANGED: YES \(partial: table renamed to StripePaymentException_r99bak_\d{14}, nothing deleted\)/)
+    expect(r.out).not.toMatch(/nothing dropped or renamed/)
+  })
+  it('R106 — RACE: a writer inserts a StripePaymentException row after the export ⇒ exit 15 BEFORE any DDL (column not dropped, table not renamed)', async () => {
+    const exp = path.join(tmp, 'r99-export.json')
+    const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a', eventId: 'evt_1', firstSeenAt: '2026-11-30 10:00:00.000' }] })
+    db.st.onSpeExported = () => { db.st.speRows.push({ id: 'b', eventId: 'evt_2' }) }
+    const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp }), ['--rollback'])
+    expect(r.code).toBe(op.EXIT.ROLLBACK_DATA); expect(db.ddl).toEqual([]); expect(db.st.speExists).toBe(true); expect(db.st.siCol).not.toBeNull(); expect(db.st.baks).toEqual([])
+    expect(r.out).toMatch(/row count changed since the export \(1→2\): a writer is still active — nothing dropped or renamed/)
+  })
+  it('P2-1 — the re-run CONVERGES after an exit 15 that followed the RENAME: only the column is left; it is re-exported to the NEW path, then dropped last', async () => {
+    const exp1 = path.join(tmp, 'r99-export-1.json')
+    const exp2 = path.join(tmp, 'r99-export-2.json')
+    const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a', eventId: 'evt_1' }], amounts: [{ id: 's', stripeCheckoutAmountCents: 5 }] })
+    let once = true
+    db.st.onAmountsExported = () => { if (once) { once = false; db.st.amounts.push({ id: 'late', stripeCheckoutAmountCents: 9 }) } }
+    const r1 = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp1 }), ['--rollback'])
+    expect(r1.code).toBe(op.EXIT.ROLLBACK_DATA); expect(db.st.baks).toHaveLength(1); expect(db.st.siCol).not.toBeNull()
+    const bak = db.st.baks[0]
+    db.ddl.length = 0
+    // the first export path is now taken (never overwritten) ⇒ the SAME path is refused; a NEW path converges
+    const same = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp1 }), ['--rollback'])
+    expect(same.code).toBe(op.EXIT.ROLLBACK_DATA); expect(same.out).toMatch(/export file already exists/); expect(db.ddl).toEqual([])
+    const r2 = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp2 }), ['--rollback'])
+    expect(r2.code).toBe(0); expect(r2.result).toMatch(/ROLLED BACK/)
+    expect(db.ddl).toEqual([op.SQL_DROP_COLUMN])            // the table is absent and its backup present: ONLY the column is left
+    expect(db.st.baks).toEqual([bak]); expect(db.st.siCol).toBeNull()
+    const j = JSON.parse(fs.readFileSync(exp2, 'utf8'))
+    expect(j.stripePaymentException).toHaveLength(0); expect(j.serviceInvoiceCheckoutAmounts).toHaveLength(2) // the values are evidenced in the new export
+    expect((await run(db, baseEnv({ ...RB }), ['--rollback'])).result).toMatch(/NOTHING TO ROLL BACK/)
+  })
+  it('R106 — rollback DDL runs under the lock-wait timeout (WAIT n in the statement) too; 1205 ⇒ exit 16 with nothing applied', async () => {
+    const exp = path.join(tmp, 'r99-export.json')
+    const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a', eventId: 'evt_1' }], amounts: [{ id: 's', stripeCheckoutAmountCents: 5 }] })
+    db.st.failOn = 'RENAME TABLE'; db.st.failMsg = 'Code: `1205`. Message: `Lock wait timeout exceeded`'
+    const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp, R99_LOCK_WAIT_TIMEOUT: '4' }), ['--rollback'])
+    expect(db.st.lockWait).toBe(4); expect(r.code).toBe(op.EXIT.DDL); expect(r.out).toMatch(/LOCK WAIT TIMEOUT after 4s on statement 1\/2/); expect(db.st.baks).toEqual([])
+    expect(db.executed[0]).toMatch(/^RENAME TABLE `StripePaymentException` WAIT 4 TO `StripePaymentException_r99bak_\d{14}`$/)
   })
   it('P2 — RACE (same count, different value) is caught too (sum compared)', async () => {
     const exp = path.join(tmp, 'r99-export.json')
     const db = fakeDb({ ...appliedState(), amounts: [{ id: 'si1', stripeCheckoutAmountCents: 1200 }] })
     db.st.onAmountsExported = () => { db.st.amounts[0] = { id: 'si1', stripeCheckoutAmountCents: 1300 } }
     const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: exp }), ['--rollback'])
-    expect(r.code).toBe(op.EXIT.ROLLBACK_DATA); expect(db.ddl).toEqual([])
+    expect(r.code).toBe(op.EXIT.ROLLBACK_DATA); expect(db.ddl).toHaveLength(1); expect(db.ddl[0]).toMatch(RENAME); expect(db.st.siCol).not.toBeNull()
   })
   it('P3 — export path must be absolute, outside the app root and outside any public dir → exit 10, nothing exported or changed', async () => {
     const pubDir = path.join(tmp, 'public'); fs.mkdirSync(pubDir)
@@ -600,7 +723,7 @@ describe('rollback — last resort: attested offline, RENAME not DROP, recount b
   it('empty objects roll back (RENAME) without export; second rollback is a no-op', async () => {
     const db = fakeDb(appliedState())
     const r1 = await run(db, baseEnv(RB), ['--rollback'])
-    expect(r1.code).toBe(0); expect(db.ddl[0]).toBe(op.SQL_DROP_COLUMN); expect(db.ddl[1]).toMatch(RENAME)
+    expect(r1.code).toBe(0); expect(db.ddl[0]).toMatch(RENAME); expect(db.ddl[1]).toBe(op.SQL_DROP_COLUMN)
     const n = db.ddl.length
     const r2 = await run(db, baseEnv(RB), ['--rollback'])
     expect(r2.result).toMatch(/NOTHING TO ROLL BACK/); expect(db.ddl.length).toBe(n)
@@ -609,6 +732,7 @@ describe('rollback — last resort: attested offline, RENAME not DROP, recount b
     const db = fakeDb(appliedState())
     await run(db, baseEnv(RB), ['--rollback'])
     const bak = db.st.baks[0]
+    db.queries.length = 0 // only the FORWARD run below must never look at the kept table (the rollback itself counts it once, by design)
     const r3 = await run(db, baseEnv(CONFIRM))
     expect(r3.code).toBe(0); expect(r3.result).toMatch(/APPLIED/)
     expect(db.ddl.slice(-2)).toEqual([op.SQL_ADD_COLUMN, op.SQL_CREATE_TABLE])
@@ -728,5 +852,124 @@ describe('runbook (docs) — rollback, npx fallback', () => {
     expect(doc).toMatch(/npx prisma@5\.22\.0/)
     expect(doc).toMatch(/réseau|network/i)
     expect(doc).not.toMatch(/^DROP TABLE `StripePaymentException`;/m)
+  })
+})
+
+describe('R106 review — WAIT n in the statement, allow-list, lock-timeout detection, pinned URL', () => {
+  it('P3-1 — apply sends ALTER … WAIT n ADD COLUMN (n = the validated value) and CREATE TABLE unchanged; canonical SQL (docs) is untouched', async () => {
+    const db = fakeDb()
+    const r = await run(db, baseEnv({ ...CONFIRM, R99_LOCK_WAIT_TIMEOUT: '12' }))
+    expect(r.code).toBe(0)
+    expect(db.executed).toEqual(['ALTER TABLE `ServiceInvoice` WAIT 12 ADD COLUMN IF NOT EXISTS `stripeCheckoutAmountCents` INTEGER NULL', op.SQL_CREATE_TABLE])
+    expect(db.ddl).toEqual([op.SQL_ADD_COLUMN, op.SQL_CREATE_TABLE])
+    const rb = fakeDb({ ...appliedState(), speRows: [{ id: 'a' }], amounts: [{ id: 's', stripeCheckoutAmountCents: 1 }] })
+    const r2 = await run(rb, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: path.join(tmp, 'e.json') }), ['--rollback'])
+    expect(r2.code).toBe(0)
+    expect(rb.executed.map((x: string) => x.replace(/\d{14}/, 'STAMP'))).toEqual(['RENAME TABLE `StripePaymentException` WAIT 30 TO `StripePaymentException_r99bak_STAMP`', 'ALTER TABLE `ServiceInvoice` WAIT 30 DROP COLUMN `stripeCheckoutAmountCents`'])
+  })
+  it('P3-1 — the allow-list accepts exactly the WAIT forms (n 1..600) and nothing looser', () => {
+    for (const n of [1, 30, 600]) for (const s of [op.SQL_ADD_COLUMN, op.SQL_DROP_COLUMN, op.sqlRenameTable('20261130181500')]) expect(op.isAllowedDdl(op.withWait(s, n))).toBe(true)
+    const bad = [
+      'ALTER TABLE `ServiceInvoice` WAIT 0 ADD COLUMN IF NOT EXISTS `stripeCheckoutAmountCents` INTEGER NULL',
+      'ALTER TABLE `ServiceInvoice` WAIT 601 DROP COLUMN `stripeCheckoutAmountCents`',
+      'ALTER TABLE `ServiceInvoice` WAIT -1 DROP COLUMN `stripeCheckoutAmountCents`',
+      'ALTER TABLE `ServiceInvoice` WAIT 5 DROP COLUMN `id`',
+      'ALTER TABLE `Order` WAIT 5 DROP COLUMN `stripeCheckoutAmountCents`',
+      'ALTER TABLE `ServiceInvoice` WAIT 5 DROP COLUMN `stripeCheckoutAmountCents`; DROP TABLE x',
+      'RENAME TABLE `StripePaymentException` WAIT 5 TO `x`',
+      'RENAME TABLE `ServiceInvoice` WAIT 5 TO `StripePaymentException_r99bak_20261130181500`',
+      'DROP TABLE `StripePaymentException` WAIT 5',
+    ]
+    for (const s of bad) expect(op.isAllowedDdl(s), s).toBe(false)
+    expect(() => op.withWait(op.SQL_ADD_COLUMN, 0)).toThrow(); expect(() => op.withWait(op.SQL_ADD_COLUMN, 601)).toThrow(); expect(() => op.withWait(op.SQL_ADD_COLUMN, 1.5)).toThrow()
+    expect(op.withWait(op.SQL_CREATE_TABLE, 30)).toBe(op.SQL_CREATE_TABLE)
+  })
+  it('P3-5 — a lock timeout is recognised by the driver code field / the server text, never by a stray 1205 in other text', async () => {
+    const mk = (msg: string, meta?: unknown) => { const db = fakeDb(); db.st.failOn = 'ADD COLUMN'; db.st.failMsg = msg; return { db, meta } }
+    const out = async (msg: string) => { const { db } = mk(msg); return run(db, baseEnv(CONFIRM)) }
+    expect((await out('Raw query failed. Code: `1205`. Message: `Lock wait timeout exceeded; try restarting transaction`')).out).toMatch(/LOCK WAIT TIMEOUT/)
+    expect((await out('Lock wait timeout exceeded; try restarting transaction')).out).toMatch(/LOCK WAIT TIMEOUT/)
+    for (const notLock of ['Raw query failed. Code: `1062`. Message: `Duplicate entry 1205 for key x`', 'Data too long for column at row 1205', 'syntax error near 1205']) {
+      const r = await out(notLock)
+      expect(r.code, notLock).toBe(op.EXIT.DDL); expect(r.out, notLock).not.toMatch(/LOCK WAIT TIMEOUT/)
+    }
+  })
+  it('P3-3 — a non-NULL new column right after ADD COLUMN: honest message (writer filled it, schema must precede code), no "backfill"', async () => {
+    const db = fakeDb({ amounts: [{ id: 'x', stripeCheckoutAmountCents: 7 }] })
+    const r = await run(db, baseEnv(CONFIRM))
+    expect(r.code).toBe(op.EXIT.VERIFY)
+    expect(r.out).toMatch(/a writer filled the new column — R99 code live before the schema\? The schema must precede the code/)
+    expect(r.out).not.toMatch(/backfill/)
+  })
+  it('P3-6 — pinnedUrl keeps everything but connection_limit (existing limit replaced, query kept, encoded password + path preserved)', () => {
+    expect(op.pinnedUrl('mysql://u:p@h:3307/db_staging')).toBe('mysql://u:p@h:3307/db_staging?connection_limit=1')
+    expect(op.pinnedUrl('mysql://u:p@h:3307/db_staging?connection_limit=9')).toBe('mysql://u:p@h:3307/db_staging?connection_limit=1')
+    const q = new URL(op.pinnedUrl('mysql://u:p@h:3307/db_staging?sslaccept=accept_invalid_certs&connection_limit=20&pool_timeout=7'))
+    expect(q.searchParams.get('connection_limit')).toBe('1'); expect(q.searchParams.getAll('connection_limit')).toHaveLength(1)
+    expect(q.searchParams.get('sslaccept')).toBe('accept_invalid_certs'); expect(q.searchParams.get('pool_timeout')).toBe('7')
+    const enc = op.pinnedUrl('mysql://us%40er:p%40ss%20w%2Fd%25@h:3307/db%5Fstaging?connection_limit=3')
+    expect(enc).toContain('us%40er:p%40ss%20w%2Fd%25@h:3307/db%5Fstaging')
+    const u = new URL(enc); expect(decodeURIComponent(u.password)).toBe('p@ss w/d%'); expect(decodeURIComponent(u.username)).toBe('us@er'); expect(u.searchParams.get('connection_limit')).toBe('1')
+    // a literal space in the password is encoded by the URL parser (still the same credential once decoded)
+    expect(decodeURIComponent(new URL(op.pinnedUrl('mysql://u:a b@h:1/db_staging')).password)).toBe('a b')
+  })
+  it('P3-6 — the password (plain, encoded, decoded) never appears in any operator output, on success or refusal', async () => {
+    const dsn = 'mysql://root:se%20cr%40t-PW9@127.0.0.1:33999/' + DB
+    for (const extra of [CONFIRM, {}, { R99_EXPECT_DB: 'wrong_staging' }, { R99_LOCK_WAIT_TIMEOUT: 'x' }]) {
+      const r = await run(fakeDb(), { ...baseEnv(extra), DATABASE_URL: dsn })
+      for (const leak of ['se cr@t-PW9', 'se%20cr%40t-PW9', 'cr@t-PW9']) expect(r.out).not.toContain(leak)
+    }
+    const f = fakeDb(); f.st.failOn = 'ADD COLUMN'
+    expect((await run(f, { ...baseEnv(CONFIRM), DATABASE_URL: dsn })).out).not.toContain('PW9')
+  })
+})
+
+describe('R106 review (round 3) — dry-run text, re-run requirements, kept-table count', () => {
+  it('P3-b — the rollback dry-run prints the statements EXACTLY as they will be sent (WAIT n) and the true order', async () => {
+    const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a' }], amounts: [{ id: 's', stripeCheckoutAmountCents: 1 }] })
+    const r = await run(db, baseEnv({ R99_ROLLBACK_EXPORT: path.join(tmp, 'e.json'), R99_LOCK_WAIT_TIMEOUT: '17' }), ['--rollback'])
+    expect(r.code).toBe(0); expect(db.ddl).toEqual([])
+    expect(r.out).toMatch(/under WAIT 17s \(order: recount rows → RENAME → recount column → DROP COLUMN\)/)
+    const lines = r.out.split('\n')
+    const iR = lines.findIndex((l: string) => /^\s+RENAME TABLE `StripePaymentException` WAIT 17 TO `StripePaymentException_r99bak_\d{14}`$/.test(l))
+    const iD = lines.findIndex((l: string) => /^\s+ALTER TABLE `ServiceInvoice` WAIT 17 DROP COLUMN `stripeCheckoutAmountCents`$/.test(l))
+    expect(iR).toBeGreaterThan(-1); expect(iD).toBeGreaterThan(iR)
+    expect(r.out).not.toMatch(/re-count the column values, then/)
+  })
+  it('P3-b — the forward dry-run prints the WAIT form too', async () => {
+    const r = await run(fakeDb(), baseEnv({ R99_LOCK_WAIT_TIMEOUT: '9' }))
+    expect(r.out).toMatch(/ALTER TABLE `ServiceInvoice` WAIT 9 ADD COLUMN IF NOT EXISTS/)
+  })
+  it('P3-c — a DDL failing AFTER the RENAME (DROP COLUMN lock timeout) exit 16 states the re-run requirements; a failure BEFORE any DDL does not', async () => {
+    const mk = () => fakeDb({ ...appliedState(), speRows: [{ id: 'a', eventId: 'e1' }], amounts: [{ id: 's', stripeCheckoutAmountCents: 5 }] })
+    const db = mk(); db.st.failOn = 'DROP COLUMN'; db.st.failMsg = 'Code: `1205`. Message: `Lock wait timeout exceeded`'
+    const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: path.join(tmp, 'e1.json') }), ['--rollback'])
+    expect(r.code).toBe(op.EXIT.DDL); expect(r.out).toMatch(/LOCK WAIT TIMEOUT after 30s on statement 2\/2/); expect(db.st.baks).toHaveLength(1)
+    expect(r.out).toMatch(/RE-RUN REQUIREMENTS: a NEW R99_ROLLBACK_EXPORT path \(an existing export is never overwritten\) and a fresh staging-backup\.js backup if more than 60 minutes have passed/)
+    const g = mk(); g.st.failOn = 'DROP COLUMN'; g.st.failMsg = 'some other DDL error'
+    const r2 = await run(g, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: path.join(tmp, 'e2.json') }), ['--rollback'])
+    expect(r2.code).toBe(op.EXIT.DDL); expect(r2.out).toMatch(/RE-RUN REQUIREMENTS/)
+    const h = mk(); h.st.failOn = 'RENAME TABLE'; h.st.failMsg = 'Code: `1205`. Message: `Lock wait timeout exceeded`'
+    const r3 = await run(h, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: path.join(tmp, 'e3.json') }), ['--rollback'])
+    expect(r3.code).toBe(op.EXIT.DDL); expect(r3.out).not.toMatch(/RE-RUN REQUIREMENTS/) // nothing applied: the same inputs can simply be re-run
+  })
+  it('P3-c — the exit-15-after-RENAME message carries the same 60-minute backup note', async () => {
+    const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a' }], amounts: [{ id: 's', stripeCheckoutAmountCents: 5 }] })
+    db.st.onAmountsExported = () => { db.st.amounts.push({ id: 'late', stripeCheckoutAmountCents: 1 }) }
+    const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: path.join(tmp, 'e.json') }), ['--rollback'])
+    expect(r.code).toBe(op.EXIT.ROLLBACK_DATA)
+    expect(r.out).toMatch(/NEW R99_ROLLBACK_EXPORT path to finish .*take a fresh staging-backup\.js backup first if more than 60 minutes have passed/)
+  })
+  it('P3-d — rows written between the recount and the RENAME: WARN names the kept table, exit code unchanged (0)', async () => {
+    const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a' }, { id: 'b' }] })
+    db.st.onRenamed = () => { /* simulate: the kept table already holds 3 rows at RENAME time */ db.st.bakCountOverride = 3 }
+    const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: path.join(tmp, 'e.json') }), ['--rollback'])
+    expect(r.code).toBe(0); expect(r.result).toBe('PASS (ROLLED BACK)')
+    expect(r.out).toMatch(/WARN: StripePaymentException_r99bak_\d{14} holds 3 rows, export holds 2 \(rows written between recount and RENAME are in StripePaymentException_r99bak_\d{14}, not in the export\)/)
+  })
+  it('P3-d — no WARN when the kept table holds exactly the exported rows', async () => {
+    const db = fakeDb({ ...appliedState(), speRows: [{ id: 'a' }, { id: 'b' }] })
+    const r = await run(db, baseEnv({ ...RB, R99_ROLLBACK_EXPORT: path.join(tmp, 'e.json') }), ['--rollback'])
+    expect(r.code).toBe(0); expect(r.out).not.toMatch(/WARN:/)
   })
 })

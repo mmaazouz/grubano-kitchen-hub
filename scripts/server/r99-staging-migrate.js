@@ -26,7 +26,7 @@
          R99_ROLLBACK_EXPORT=/abs/path/outside/app/file.json
    Then regenerate the client: scripts/server/r99-regen-client.js.
 
-   GUARANTEES (each is a refusal with its own exit code, BEFORE any DDL):
+   GUARANTEES (each is a refusal with its own exit code, before any DESTRUCTIVE DDL):
      11 PRODUCTION  — db name deyi0010_grubano (any case / URL-encoding / trailing slash / ?database=),
                       or *grubano without _staging, NEXTAUTH_URL / SITE_URL on grubano.com (trailing dots
                       ignored; not app./business.), or app root / cwd under …/grubano.com.
@@ -41,16 +41,23 @@
      14 SHAPE       — information_schema introspection. A StripePaymentException (or column) that exists
                       with a DIFFERENT shape is refused and reported — never altered. Collation differences
                       are a WARNING only. Tables named StripePaymentException_r99bak_* are never inspected.
-     15 ROLLBACK    — rollback refuses when StripePaymentException has rows (or the column holds values)
+     15 ROLLBACK    — NOTHING DESTRUCTIVE DONE (it may come AFTER the non-destructive RENAME: the table is kept).
+                      Rollback refuses when StripePaymentException has rows (or the column holds values)
                       unless R99_ROLLBACK_EXPORT is a new absolute .json path outside the app root and any
-                      `public` directory (else exit 10); the export is written and read back BEFORE any DDL;
-                      the column values are re-counted (count + sum) immediately before DROP COLUMN and the
-                      rollback refuses if they differ from the export.
+                      `public` directory (else exit 10); the export is written and read back BEFORE any DDL.
+                      ORDER: (1) re-count the exception rows vs the export (mismatch = exit 15, nothing done);
+                      (2) RENAME TABLE (non-destructive); (3) re-count the column values (count + sum) vs the
+                      export (mismatch = exit 15: table already renamed, column NOT dropped, no data deleted;
+                      re-run with a NEW export path); (4) DROP COLUMN last.
      16 DDL FAILED  — a statement failed (re-run converges: only the missing objects are issued).
      17 VERIFY      — post-apply re-introspection / ServiceInvoice-count check failed. NEVER restore the
                       backup on a live app because of this: re-run in dry-run to inspect.
      10 CONFIG (incl. connection/auth failure, missing R99_APP_STOPPED), 18 UNEXPECTED.
-     0 = PASS (applied, already applied = no-op, or dry-run).
+     0 = PASS (applied, already applied = no-op, dry-run, or applied WITH WARNINGS: rows written by a live app).
+   LOCK WAIT (R106): every DDL runs under `SET SESSION lock_wait_timeout = N` (default 30 s, R99_LOCK_WAIT_TIMEOUT = integer
+   1..600, anything else = exit 10) on the SAME connection (the Prisma pool is pinned to 1 connection and the session value is
+   re-read before each statement). A blocked ALTER therefore fails fast with exit 16 (nothing half-applied) instead of waiting
+   for the server default (86400 s) while queueing every reader/writer of ServiceInvoice behind it.
    Dry-run is the DEFAULT: without the confirm sentence NOTHING is written (no DDL, no file).
    ROLLBACK IS A LAST RESORT: the additive objects are inert for the old code and the table holds
    proof of unapplied payments. Prefer leaving them. The rollback needs R99_APP_STOPPED=yes ("app stopped /
@@ -108,10 +115,27 @@ const SQL_CREATE_TABLE = [
 const SQL_DROP_COLUMN = 'ALTER TABLE `ServiceInvoice` DROP COLUMN `stripeCheckoutAmountCents`'
 const BAK_PREFIX = 'StripePaymentException_r99bak_'
 const sqlRenameTable = (stamp) => 'RENAME TABLE `StripePaymentException` TO `' + BAK_PREFIX + stamp + '`'
-const RENAME_RE = /^RENAME TABLE `StripePaymentException` TO `StripePaymentException_r99bak_\d{14}`$/
+const RENAME_RE = /^RENAME TABLE `StripePaymentException` (?:WAIT ([1-9]\d{0,2}) )?TO `StripePaymentException_r99bak_\d{14}`$/
 /** The ONLY DDL this operator may ever send (the RENAME is matched by RENAME_RE: its stamp is dynamic). */
 const ALLOWED_DDL = new Set([SQL_ADD_COLUMN, SQL_CREATE_TABLE, SQL_DROP_COLUMN])
-const isAllowedDdl = (sql) => ALLOWED_DDL.has(sql) || RENAME_RE.test(sql)
+/* MariaDB `WAIT n` (metadata-lock wait for THIS statement, seconds): `ALTER TABLE x WAIT n …` / `RENAME TABLE x WAIT n TO …`.
+   CREATE TABLE IF NOT EXISTS takes no exclusive metadata lock on an existing table (it returns a warning), so it stays unchanged
+   (the session lock_wait_timeout still covers it). The waited forms are matched by EXACT regexes, n = integer 1..600. */
+const WAIT_ADD_RE = /^ALTER TABLE `ServiceInvoice` WAIT ([1-9]\d{0,2}) ADD COLUMN IF NOT EXISTS `stripeCheckoutAmountCents` INTEGER NULL$/
+const WAIT_DROP_RE = /^ALTER TABLE `ServiceInvoice` WAIT ([1-9]\d{0,2}) DROP COLUMN `stripeCheckoutAmountCents`$/
+const waitOk = (n) => Number(n) >= 1 && Number(n) <= 600
+/** The compiled statement with its own `WAIT n` (n = the validated lock-wait seconds). Anything else is returned unchanged. */
+function withWait(sql, n) {
+  if (!Number.isInteger(n) || !waitOk(n)) throw new Error('withWait: n must be an integer 1..600')
+  if (sql === SQL_ADD_COLUMN || sql === SQL_DROP_COLUMN) return sql.replace('ALTER TABLE `ServiceInvoice` ', 'ALTER TABLE `ServiceInvoice` WAIT ' + n + ' ')
+  if (/^RENAME TABLE `StripePaymentException` TO /.test(sql)) return sql.replace('`StripePaymentException` TO ', '`StripePaymentException` WAIT ' + n + ' TO ')
+  return sql
+}
+const isAllowedDdl = (sql) => {
+  if (ALLOWED_DDL.has(sql)) return true
+  for (const re of [RENAME_RE, WAIT_ADD_RE, WAIT_DROP_RE]) { const m = re.exec(sql); if (m) return m[1] === undefined || waitOk(m[1]) }
+  return false
+}
 /** The single door to DDL: anything outside the compiled allow-list throws before reaching the driver. */
 function guardedExec(db, record) {
   return async (sql) => {
@@ -156,6 +180,24 @@ function selfCheck() {
 function maskDsn(dsn) { try { const u = new URL(dsn); return `${u.protocol}//***:***@${u.host}${u.pathname}` } catch { return '(unparseable, masked)' } }
 const num = (v) => (v === null || v === undefined ? null : Number(v))
 const jsonSafe = (_k, v) => (typeof v === 'bigint' ? Number(v) : v)
+const LOCK_WAIT_DEFAULT = 30
+/** R99_LOCK_WAIT_TIMEOUT → seconds (integer 1..600, default 30) or an error string. */
+function parseLockWait(raw) {
+  if (raw === undefined || raw === '') return { value: LOCK_WAIT_DEFAULT }
+  if (!/^\d{1,3}$/.test(String(raw)) || Number(raw) < 1 || Number(raw) > 600) return { error: 'R99_LOCK_WAIT_TIMEOUT must be an integer between 1 and 600 (seconds)' }
+  return { value: Number(raw) }
+}
+/** MariaDB ER_LOCK_WAIT_TIMEOUT (1205): the driver's error code field, or the server message — never a bare "1205" anywhere in the text. */
+const isLockTimeout = (e) => {
+  const code = e && e.meta && e.meta.code
+  return String(code) === '1205' || /Code: `1205`/.test(String((e && e.message) || '')) || /Lock wait timeout exceeded/i.test(String((e && e.message) || e))
+}
+/** The DSN the Prisma client actually uses: the SAME url with `connection_limit=1` (every other part, incl. the encoded password and path, kept). */
+function pinnedUrl(dsn) {
+  const u = new URL(dsn)
+  u.searchParams.set('connection_limit', '1')
+  return u.toString()
+}
 /** One readable line from a driver error (Prisma raw errors start with blank lines and a generic header). */
 const errLine = (e) => { const ls = String((e && e.message) || e).split(/\r?\n/).map((l) => l.trim()).filter(Boolean); const k = ls.filter((l) => /Raw query failed|denied|Message:|Code:|error/i.test(l)); return (k.length ? k : ls).join(' | ').slice(0, 300) }
 
@@ -430,6 +472,9 @@ async function runOperator(o) {
   const expectDb = env.R99_EXPECT_DB || ''
   log(`[r99-migrate] mode=${rollback ? 'ROLLBACK' : 'FORWARD'} target=${maskDsn(DSN)} migration hash=${MIGRATION_HASH}`)
   if (!expectDb) return refuse(EXIT.CONFIG, 'CONFIG', '1 env', 'R99_EXPECT_DB is required (the exact staging database name)')
+  const lw = parseLockWait(env.R99_LOCK_WAIT_TIMEOUT)
+  if (lw.error) return refuse(EXIT.CONFIG, 'CONFIG', '1 env', lw.error)
+  const lockWait = lw.value
 
   // 2 — production refusal (before anything, incl. before the expect-db comparison is reported)
   const prod = productionReason({ dbName, dbNames, env, appRoot: o.appRoot, cwd: o.cwd })
@@ -451,6 +496,24 @@ async function runOperator(o) {
     if (String(id.db).toLowerCase() === PROD_DB) return refuse(EXIT.PROD, 'PRODUCTION', '4 live-identity', 'SELECT DATABASE() is the production database')
     if (id.db !== dbName || id.db !== expectDb) return refuse(EXIT.IDENTITY, 'IDENTITY', '4 live-identity', `SELECT DATABASE()=${id.db} ≠ DSN name ${dbName} / R99_EXPECT_DB ${expectDb}`)
     if (!/_staging$/.test(String(id.db))) return refuse(EXIT.IDENTITY, 'IDENTITY', '4 live-identity', `SELECT DATABASE()=${id.db} does not match /_staging$/`)
+
+    // lock-wait: set ONCE on the session and re-read before EVERY statement (a reconnect would silently lose it)
+    let lockSet = false
+    const setLockWait = async () => { await db.query('SET SESSION lock_wait_timeout = ' + lockWait); lockSet = true; log(`[r99-migrate] session lock_wait_timeout = ${lockWait}s`) }
+    const assertLockWait = async () => {
+      if (!lockSet) throw new Error('internal: lock_wait_timeout not set before DDL')
+      const v = Number(((await db.query('SELECT @@SESSION.lock_wait_timeout AS v'))[0] || {}).v)
+      if (v !== lockWait) throw new Error(`session lock_wait_timeout is ${v}, expected ${lockWait} (connection changed) — refusing to run DDL without the timeout`)
+    }
+    /** Runs one DDL under the verified timeout. Returns null on success, or the refusal result. */
+    const runDdl = async (s, idx, total, applied, step) => {
+      try { await assertLockWait(); await exec(withWait(s, lockWait)); return null } catch (e) {
+        const changed = applied > 0 ? `YES (partial: ${applied}/${total} statement(s) applied)` : `NO (statement ${idx}/${total} failed first)`
+        const rerun = step === '9 rollback' && applied > 0 ? `; RE-RUN REQUIREMENTS: a NEW R99_ROLLBACK_EXPORT path (an existing export is never overwritten) and a fresh staging-backup.js backup if more than ${BACKUP_MAX_AGE_MIN} minutes have passed` : ''
+        if (isLockTimeout(e)) return refuse(EXIT.DDL, 'DDL FAILED', step, `LOCK WAIT TIMEOUT after ${lockWait}s on statement ${idx}/${total} (${s.split('\n')[0].slice(0, 90)}): a transaction still holds a metadata lock on the table; ${applied} statement(s) applied before it — safe to re-run once the blocking transaction ends (find it: SELECT * FROM information_schema.PROCESSLIST WHERE COMMAND <> 'Sleep', or SHOW FULL PROCESSLIST)${rerun}; ${NO_RESTORE}`, changed)
+        return refuse(EXIT.DDL, 'DDL FAILED', step, `${errLine(e)} — re-run converges (only missing objects are issued)${rerun}; ${NO_RESTORE}`, changed)
+      }
+    }
 
     // 5 — shape
     const snap = await inspect(db, dbName)
@@ -480,14 +543,15 @@ async function runOperator(o) {
       if (be) return refuse(EXIT.BACKUP, 'BACKUP', '6 backup', be)
       log('[r99-migrate] backup verified: ' + path.basename(env.R99_BACKUP_FILE))
       if (env.R99_CONFIRM !== CONFIRM_SENTENCE) return done(EXIT.PASS, 'DRY-RUN (nothing written)', [
-        'WOULD ISSUE ' + plan.length + ' statement(s):', ...plan.map((s) => '  ' + s.split('\n')[0] + (s.includes('\n') ? ' …' : '')),
+        'WOULD ISSUE ' + plan.length + ' statement(s):', ...plan.map((s) => { const w = withWait(s, lockWait); return '  ' + w.split('\n')[0] + (w.includes('\n') ? ' …' : '') }),
         'TO APPLY: set R99_CONFIRM="' + CONFIRM_SENTENCE + '"', 'DDL ISSUED: 0', 'DATABASE CHANGED: NO'])
       const before = await siCount()
+      await setLockWait()
       let okCount = 0
       for (const s of plan) {
-        try { await exec(s); okCount++ } catch (e) {
-          return refuse(EXIT.DDL, 'DDL FAILED', '7 apply', `${errLine(e)} — re-run converges (only missing objects are issued); ${NO_RESTORE}`, okCount > 0 ? `YES (partial: ${okCount}/${plan.length} statement(s) applied)` : 'NO (first statement failed)')
-        }
+        const r = await runDdl(s, okCount + 1, plan.length, okCount, '7 apply')
+        if (r) return r
+        okCount++
       }
       const postSnap = await inspect(db, dbName)
       const post = classify(postSnap)
@@ -498,16 +562,21 @@ async function runOperator(o) {
         return refuse(EXIT.VERIFY, 'VERIFY', '8 post-verify', `final shape differs from expectations (diff above); ${NO_RESTORE}`, 'YES')
       }
       const after = await siCount()
-      if (before !== after) return refuse(EXIT.VERIFY, 'VERIFY', '9 preservation', `ServiceInvoice row count changed ${before}→${after} (a live app may have written); ${NO_RESTORE}`, 'YES')
+      // A LIVE app may legitimately INSERT during the apply (growth = WARN); a DECREASE is never legitimate (FAIL).
+      if (after < before) return refuse(EXIT.VERIFY, 'VERIFY', '9 preservation', `ServiceInvoice row count DECREASED ${before}→${after}; ${NO_RESTORE}`, 'YES')
+      const warns = []
+      if (after > before) warns.push(`WARN: ${after - before} ServiceInvoice row(s) written during the apply (live app; ${before}→${after}) — expected on a live staging, not a failure`)
       const nn = (await amountStats()).n
-      if (nn !== 0 && !hasCol) return refuse(EXIT.VERIFY, 'VERIFY', '9 preservation', `stripeCheckoutAmountCents is non-NULL on ${nn} row(s) right after the ADD COLUMN (no backfill allowed); ${NO_RESTORE}`, 'YES')
+      if (nn !== 0 && !hasCol) return refuse(EXIT.VERIFY, 'VERIFY', '9 preservation', `stripeCheckoutAmountCents is non-NULL on ${nn} row(s) right after the ADD COLUMN: a writer filled the new column — R99 code live before the schema? The schema must precede the code; ${NO_RESTORE}`, 'YES')
       if (!hasTable) {
         const rows = Number((await db.query('SELECT COUNT(*) AS n FROM `StripePaymentException`'))[0].n)
-        if (rows !== 0) return refuse(EXIT.VERIFY, 'VERIFY', '9 preservation', `new StripePaymentException is not empty (${rows}); ${NO_RESTORE}`, 'YES')
+        if (rows !== 0) warns.push(`WARN: the new StripePaymentException already holds ${rows} row(s): a writer (the R99 CODE?) is live, which contradicts the schema-BEFORE-code order — the shape/unique-index verification passed, so the schema is fine, but check the deploy order`)
       }
-      return done(EXIT.PASS, 'PASS (APPLIED)', [
+      for (const w of warns) log('[r99-migrate] ' + w)
+      return done(EXIT.PASS, warns.length ? 'PASS (APPLIED, WITH WARNINGS)' : 'PASS (APPLIED)', [
+        ...warns,
         'MIGRATION HASH: ' + MIGRATION_HASH, 'BACKUP: VERIFIED (' + path.basename(env.R99_BACKUP_FILE) + ')',
-        'DDL ISSUED: ' + ddl.length, 'POST-MIGRATION SHAPE: VERIFIED via information_schema', 'ServiceInvoice ROW COUNT: UNCHANGED (' + before + ')',
+        'DDL ISSUED: ' + ddl.length, 'POST-MIGRATION SHAPE: VERIFIED via information_schema', after === before ? 'ServiceInvoice ROW COUNT: UNCHANGED (' + before + ')' : `ServiceInvoice ROW COUNT: ${before}→${after} (growth, see WARN)`,
         'MONEY MOVED: NO — no gate, no flag, no Stripe, no e-mail', 'NEXT: deploy the R99 code, then run r99-regen-client.js'])
     }
 
@@ -532,10 +601,10 @@ async function runOperator(o) {
       const stamp = new Date(now).toISOString().replace(/[-:T]/g, '').slice(0, 14)
       const bakName = BAK_PREFIX + stamp
       const plan = []
+      if (hasTable) plan.push(sqlRenameTable(stamp)) // order: RENAME (non-destructive) first, DROP COLUMN (destructive) LAST
       if (hasCol) plan.push(SQL_DROP_COLUMN)
-      if (hasTable) plan.push(sqlRenameTable(stamp))
       if (env.R99_ROLLBACK_CONFIRM !== ROLLBACK_CONFIRM_SENTENCE) return done(EXIT.PASS, 'DRY-RUN (nothing written)', [
-        'WOULD ' + (exportPath ? `EXPORT to ${exportPath}, re-count the column values, then ` : '') + 'ISSUE ' + plan.length + ' statement(s):', ...plan.map((s) => '  ' + s),
+        'WOULD ' + (exportPath ? `EXPORT to ${exportPath}, then ` : '') + 'ISSUE ' + plan.length + ' statement(s) under WAIT ' + lockWait + 's (order: recount rows → RENAME → recount column → DROP COLUMN):', ...plan.map((s) => '  ' + withWait(s, lockWait)),
         'ROLLBACK IS A LAST RESORT (the additive objects are inert for the old code and hold payment evidence).',
         'REQUIRES R99_APP_STOPPED=yes (app stopped / OFFLINE) to apply.',
         'TO APPLY: set R99_ROLLBACK_CONFIRM="' + ROLLBACK_CONFIRM_SENTENCE + '"', 'DDL ISSUED: 0', 'DATABASE CHANGED: NO'])
@@ -563,18 +632,38 @@ async function runOperator(o) {
       }
       let okCount = 0
       const run = async (s) => {
-        try { await exec(s); okCount++; return null } catch (e) {
-          return refuse(EXIT.DDL, 'DDL FAILED', '9 rollback', errLine(e) + ' — re-run converges; ' + NO_RESTORE, okCount > 0 ? `YES (partial: ${okCount}/${plan.length} statement(s) applied)` : 'NO (first statement failed)')
-        }
+        const r = await runDdl(s, okCount + 1, plan.length, okCount, '9 rollback')
+        if (r) return r
+        okCount++
+        return null
+      }
+      await setLockWait()
+      // Re-count the exception rows against the export BEFORE the first DDL (nothing dropped/renamed yet on refusal).
+      const speRecount = async () => Number((await db.query('SELECT COUNT(*) AS n FROM `StripePaymentException`'))[0].n)
+      if (hasTable && exportPath) {
+        const n2 = await speRecount()
+        if (n2 !== rows) return refuse(EXIT.ROLLBACK_DATA, 'ROLLBACK DATA', '9 recount-exceptions-before-ddl',
+          `StripePaymentException row count changed since the export (${rows}→${n2}): a writer is still active — nothing dropped or renamed; stop the app and re-run`)
+      }
+      // ORDER (R106 review P2-1): 1 exception recount (above) → 2 RENAME (non-destructive) → 3 column recount → 4 DROP COLUMN (destructive) LAST.
+      // Exit 15 therefore never comes after anything destructive; after step 2 the table is merely kept under its _r99bak_ name.
+      const rbWarns = []
+      if (hasTable) {
+        const r2 = await run(sqlRenameTable(stamp)); if (r2) return r2
+        try {
+          const bakRows = Number((await db.query('SELECT COUNT(*) AS n FROM `' + bakName + '`'))[0].n)
+          if (bakRows !== rows) { const w = `WARN: ${bakName} holds ${bakRows} rows, export holds ${rows} (rows written between recount and RENAME are in ${bakName}, not in the export)`; rbWarns.push(w); log('[r99-migrate] ' + w) }
+        } catch (e) { log('[r99-migrate] could not count the kept table: ' + errLine(e)) }
       }
       if (hasCol) {
-        // Re-count IMMEDIATELY before the DROP COLUMN, in the same step: any change since the export aborts (nothing dropped yet).
+        // Re-count IMMEDIATELY before the DROP COLUMN: any change since the export aborts (column NOT dropped, no data deleted).
         const now2 = await amountStats()
         if (now2.n !== amounts.n || now2.s !== amounts.s) return refuse(EXIT.ROLLBACK_DATA, 'ROLLBACK DATA', '9 recount-before-drop',
-          `stripeCheckoutAmountCents changed since the export (count ${amounts.n}→${now2.n}, sum ${amounts.s}→${now2.s}): a writer is still active — nothing dropped; stop the app and re-run`)
+          `stripeCheckoutAmountCents changed since the export (count ${amounts.n}→${now2.n}, sum ${amounts.s}→${now2.s}): a writer is still active — ` +
+          (hasTable ? `table already renamed to ${bakName}, column NOT dropped, no data deleted; re-run rollback with a NEW R99_ROLLBACK_EXPORT path to finish (the re-run only has the column left to export and drop; take a fresh staging-backup.js backup first if more than ${BACKUP_MAX_AGE_MIN} minutes have passed)` : 'column NOT dropped, no data deleted; stop the app and re-run with a NEW R99_ROLLBACK_EXPORT path'),
+          hasTable ? `YES (partial: table renamed to ${bakName}, nothing deleted)` : 'NO')
         const r1 = await run(SQL_DROP_COLUMN); if (r1) return r1
       }
-      if (hasTable) { const r2 = await run(sqlRenameTable(stamp)); if (r2) return r2 }
       const postSnap = await inspect(db, dbName)
       const post = classify(postSnap)
       let bakOk = true
@@ -582,7 +671,7 @@ async function runOperator(o) {
       if (post.si === 'ok' || post.spe !== 'absent' || !bakOk) return refuse(EXIT.VERIFY, 'VERIFY', '10 post-verify', `rollback end state differs (column present=${post.si === 'ok'}, table still present=${post.spe !== 'absent'}, backup table ${hasTable ? (bakOk ? 'present' : 'MISSING') : 'n/a'}); ${NO_RESTORE}`, 'YES')
       const after = await siCount()
       if (before !== after) return refuse(EXIT.VERIFY, 'VERIFY', '10 preservation', `ServiceInvoice row count changed ${before}→${after}; ${NO_RESTORE}`, 'YES')
-      return done(EXIT.PASS, 'PASS (ROLLED BACK)', ['EXPORT: ' + exportInfo, 'TABLE KEPT AS: ' + (hasTable ? bakName : 'n/a'), 'DDL ISSUED: ' + ddl.length, 'ServiceInvoice ROW COUNT: UNCHANGED (' + before + ')', 'NOTE: rollback is a last resort — re-apply with the forward operator when needed (it creates a FRESH table; ' + BAK_PREFIX + '* is never inspected)'])
+      return done(EXIT.PASS, 'PASS (ROLLED BACK)', [...rbWarns, 'EXPORT: ' + exportInfo, 'TABLE KEPT AS: ' + (hasTable ? bakName : 'n/a'), 'DDL ISSUED: ' + ddl.length, 'ServiceInvoice ROW COUNT: UNCHANGED (' + before + ')', 'NOTE: rollback is a last resort — re-apply with the forward operator when needed (it creates a FRESH table; ' + BAK_PREFIX + '* is never inspected)'])
     }
   } catch (e) {
     return refuse(EXIT.UNEXPECTED, 'UNEXPECTED', 'unexpected', errLine(e), 'UNKNOWN')
@@ -606,7 +695,8 @@ async function main() {
   let prisma = null
   const openDb = async () => {
     const { PrismaClient } = require(require.resolve('@prisma/client', { paths: [APP_ROOT] }))
-    prisma = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL } } })
+    // ONE connection: `SET SESSION lock_wait_timeout` must apply to the very connection that later runs the DDL.
+    prisma = new PrismaClient({ datasources: { db: { url: pinnedUrl(process.env.DATABASE_URL) } } })
     return {
       connect: () => prisma.$connect(),
       query: (sql, ...a) => prisma.$queryRawUnsafe(sql, ...a),
@@ -621,7 +711,7 @@ async function main() {
 if (require.main === module) main().catch((e) => { console.log('RESULT: FAIL (UNEXPECTED) ' + errLine(e)); process.exit(EXIT.UNEXPECTED) })
 
 module.exports = {
-  runOperator, verifyBackup, productionReason, dsnDbNames, classify, inspect, speProblems, speAnalyze, colProblems, guardedExec, exportPathProblem,
+  pinnedUrl, withWait, runOperator, verifyBackup, productionReason, dsnDbNames, classify, inspect, speProblems, speAnalyze, colProblems, guardedExec, exportPathProblem,
   EXIT, CONFIRM_SENTENCE, ROLLBACK_CONFIRM_SENTENCE, MIGRATION_HASH, PROD_DB, BAK_PREFIX,
   SQL_ADD_COLUMN, SQL_CREATE_TABLE, SQL_DROP_COLUMN, sqlRenameTable, isAllowedDdl, ALLOWED_DDL, SPE_COLUMNS, SPE_INDEXES, BACKUP_MAX_AGE_MIN,
 }
