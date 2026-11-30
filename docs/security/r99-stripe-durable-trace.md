@@ -78,6 +78,13 @@ lecture complète de facture prestataire (`lib/service-invoice.ts` `issueService
 donc `/api/prestataire-invoices/[missionId]`, `/pdf`, routes pay/deposit/forfait) ; les webhooks
 répondent 500 (jamais 200). Flags prestataire OFF ⇒ surface limitée, mais l'ordre reste obligatoire.
 
+## 2 bis. Runbook opérateur (R105)
+1. `staging-backup.js --label pre-r99` (relever `BACKUP FILE` et `SHA256`), puis `r99-staging-migrate.js` en dry-run (défaut), puis avec `R99_CONFIRM`. Schéma **avant** code.
+2. `r99-regen-client.js` ensuite (refuse la production, code 11 ; ne touche `tmp/restart.txt` que dans un arbre `app.grubano.com`).
+3. **Repli `npx`** : si `node_modules/prisma` est absent, `r99-regen-client.js` retombe sur `npx prisma@5.22.0 generate`, qui **télécharge** depuis le réseau (accès sortant requis ; jamais le Prisma v7 global du serveur). Préférer un `node_modules/prisma` local présent ; sinon, vérifier que le réseau sortant est ouvert avant de lancer.
+4. Une vérification post-migration en échec (code 17) ou un DDL en échec (16) ne se corrige **jamais** par une restauration de la sauvegarde sur une application en ligne : relancer en dry-run pour inspecter ; la relance converge (seuls les objets manquants sont émis).
+5. Preuve réalisée sur MariaDB 12.3 ; **aucune répétition native sur MariaDB 11.4** (version du serveur) n'a été faite : étape humaine restante. Les contrôles de forme portent sur des invariants (famille de type, nullabilité, sémantique du défaut, unicité de `eventId`, colonnes des index), les différences de collation sont un avertissement.
+
 ### Sessions héritées (avant R99)
 Une session de facture créée avant le déploiement n'a pas de `stripeCheckoutAmountCents` : payée après,
 elle aboutit en `amount_unknown` (200 + ligne `open`, aucune écriture → réconciliation manuelle).
@@ -90,12 +97,16 @@ WHERE status = 'issued' AND stripeCheckoutSessionId IS NOT NULL AND stripeChecko
 ### Rollback
 1. Revenir au code `cf26a761` (R97) **d'abord**.
 2. Puis, seulement si nécessaire (les objets additifs sont inertes pour l'ancien code) :
+**Dernier recours, application ARRÊTÉE (offline)** — via `scripts/server/r99-staging-migrate.js --rollback` (jamais à la main) :
+- attestation `R99_APP_STOPPED=yes` (app stopped / OFFLINE) + phrase `R99_ROLLBACK_CONFIRM` ; export `R99_ROLLBACK_EXPORT` (chemin absolu, hors racine de l'app et hors `public`) obligatoire si la table ou la colonne contient des données ;
+- la table n'est **jamais supprimée** : elle est renommée atomiquement (les preuves de paiements non appliqués sont conservées) :
 ```sql
--- Exporter d'abord la table (preuves de paiements non appliqués) : ne JAMAIS la supprimer sans export.
-ALTER TABLE `ServiceInvoice` DROP COLUMN `stripeCheckoutAmountCents`;
-DROP TABLE `StripePaymentException`;
+ALTER TABLE `ServiceInvoice` DROP COLUMN `stripeCheckoutAmountCents`;  -- après export + recomptage (nombre + somme) immédiatement avant
+RENAME TABLE `StripePaymentException` TO `StripePaymentException_r99bak_<YYYYMMDDHHMMSS UTC>`;
 ```
-Recommandé : **ne pas** supprimer (additif, inerte, contient des preuves).
+- une ré-application ultérieure crée une table **neuve** (la table `_r99bak_` n'est jamais inspectée ni modifiée) ;
+- la table `_r99bak_` ne doit être supprimée qu'à la main, après réconciliation, par décision humaine.
+Recommandé : **ne pas** annuler (additif, inerte, contient des preuves).
 
 ## 3. Réconciliation (manuelle, admin)
 ```sql
