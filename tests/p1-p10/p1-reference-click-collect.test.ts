@@ -178,7 +178,9 @@ beforeEach(() => {
   db.order.create.mockResolvedValue({ id: 'order1' })
   db.order.update.mockResolvedValue({ id: 'order1', status: 'awaiting_payment', updatedAt: new Date(0) })
   // Loyalty + email collaborators of the PATCH route (best-effort blocks).
-  db.operator.findUnique.mockResolvedValue({ email: 'buyer@example.com', name: 'Buyer' })
+  // R98 — also serves POST /api/orders' identity re-read by stable id (id + active status added).
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+    ({ id: where.id, email: 'buyer@example.com', name: 'Buyer', role: 'consumer', status: 'active', operatorRoles: [] }))
   db.loyaltyTransaction.findFirst.mockResolvedValue(null)
   db.loyaltyCustomer.upsert.mockResolvedValue({ id: 'lc1' })
   db.loyaltyCustomer.findUnique.mockResolvedValue({ recoveryOffsetPoints: 0 })

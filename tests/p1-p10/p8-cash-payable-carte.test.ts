@@ -52,6 +52,7 @@ const {
     adoptionConfig:  { findFirst: vi.fn() },
     loyaltyCustomer: { findUnique: vi.fn() },
     promoRedemption: { create: vi.fn() },
+    operator:        { findUnique: vi.fn() }, // R98
   },
   getToken:  vi.fn(),
   rateLimit: vi.fn(),
@@ -154,6 +155,10 @@ beforeEach(() => {
   // Session: the consumer who owns the order.
   getToken.mockResolvedValue({ sub: 'c1', email: 'lea@x.fr', role: 'consumer' })
   rateLimit.mockReturnValue(null)
+  // R98 — POST /api/orders re-reads the account by its stable id (token.sub): an active operator
+  // whose DB e-mail is the one this suite's token carried.
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+    ({ id: where.id, email: 'lea@x.fr', role: 'consumer', status: 'active', operatorRoles: [] }))
 
   // Creation-path collaborators — every flag OFF (prod defaults), no promo/referral.
   loadHoursContext.mockResolvedValue({ configured: false })
