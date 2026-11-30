@@ -88,16 +88,37 @@ export function combineVettingDecision(
 }
 
 // ── Session-scoped supplier resolver (Slice 1, Agent 14) ──────────────────────
-// The ONE place catalogue routes resolve "who am I" → their own SupplierProfile,
-// from the SESSION email only (never a client-supplied id). Returns null when the
-// caller is not a supplier, so a route can never touch another supplier's data.
+// The ONE place catalogue routes resolve "who am I" → their own SupplierProfile.
+// Identity = the stable session id (token.sub → Operator.id), re-read from the DB on
+// every call. The JWT e-mail is NEVER used: it can go stale and be reclaimed by another
+// account, which would hand this caller a stranger's profile. Fails closed to null.
 export async function callerSupplierProfile(): Promise<{ id: string; status: string } | null> {
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
-  if (!email) return null
-  return prisma.supplierProfile
-    .findUnique({ where: { email }, select: { id: true, status: true } })
-    .catch(() => null)
+  try {
+    const session = await getServerSession(authOptions)
+    const id = (session?.user as { id?: string } | undefined)?.id
+    if (typeof id !== 'string' || !id.trim()) return null
+    const op = await prisma.operator.findUnique({
+      where:  { id },
+      select: { id: true, email: true, role: true, status: true, operatorRoles: { select: { role: true } } },
+    })
+    // Same login states as callerOperator: pending_review keeps access; pending/suspended/unknown do not.
+    if (!op || !['active', 'pending_review'].includes(op.status)) return null
+    const roles = new Set<string>([op.role, ...(op.operatorRoles ?? []).map((r) => r.role)])
+    if (!roles.has('supplier')) return null
+    // The CURRENT account e-mail (from the DB), validated before it keys any lookup.
+    const email = typeof op.email === 'string' ? op.email.trim() : ''
+    if (!/^[^\s@]+@[^\s@]+$/.test(email)) return null
+    const profile = await prisma.supplierProfile.findUnique({
+      where:  { email },
+      select: { id: true, email: true, status: true },
+    })
+    // Ambiguous ownership (row e-mail ≠ operator e-mail, case-insensitive) → no profile.
+    if (!profile || typeof profile.email !== 'string' || profile.email.trim().toLowerCase() !== email.toLowerCase()) return null
+    return { id: profile.id, status: profile.status }
+  } catch (err) {
+    console.error('[callerSupplierProfile] non-fatal:', err instanceof Error ? err.name : 'unknown')
+    return null
+  }
 }
 
 // ── Supplier auth bridge (B2B marketplace Slice 0, Agent 14) ──────────────────
