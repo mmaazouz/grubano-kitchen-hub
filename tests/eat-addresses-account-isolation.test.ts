@@ -1110,7 +1110,8 @@ describe('L — no schema, no money path, and the consumer API is unchanged', ()
   // address book in React state with no notion of whose it was. It is now covered by the
   // behavioural and source proofs in the first-frame block instead.
   const PINNED: Record<string, string> = {
-    'prisma/schema.prisma': '162155c0b15dc96ee3bd088e5a6c3566553c51b03f2dedd1ab9832d073f2e734',
+    // R99 — deliberate ADDITIVE schema change (model StripePaymentException + ServiceInvoice.stripeCheckoutAmountCents).
+    'prisma/schema.prisma': '08966322aba8d608b53ba9d5db1e5d488a8a04d239315569a85bbaed7e5fe16a',
   }
 
   for (const [file, digest] of Object.entries(PINNED)) {
