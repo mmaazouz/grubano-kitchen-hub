@@ -51,6 +51,10 @@ export type PaidNotAppliedReason =
   | 'state_changed_concurrently'
   | 'persistence_failed_expired'
   | 'amount_unknown'
+  // R102 — a consumer card order was PAID with a loyalty discount whose points could not be debited (hold
+  // released by the 24 h expiry and the balance no longer covers them, or no LoyaltyCustomer). The money is
+  // applied; the DISCOUNT is uncovered and needs a human reconciliation. See lib/loyalty-uncovered.ts.
+  | 'loyalty_points_uncovered'
 
 export interface PaidNotAppliedTrace {
   channel:         string
@@ -59,7 +63,7 @@ export interface PaidNotAppliedTrace {
   eventType:       string
   sessionId:       string | null
   paymentIntentId: string | null
-  targetType:      'supply_order' | 'service_invoice' | 'service_mission'
+  targetType:      'supply_order' | 'service_invoice' | 'service_mission' | 'order'
   targetId:        string | null
   amountTotal?:    number | null
   expectedCents?:  number | null
@@ -185,7 +189,11 @@ export async function tracePaidNotApplied(t: PaidNotAppliedTrace): Promise<boole
       kind:      'payment_not_applied',
       // One alert per (event, reason): a Stripe redelivery of the same event is not re-alerted.
       dedupeKey: `${t.eventId}:${t.reason}`,
-      title:     `Paiement Stripe encaissé mais non appliqué (${t.reason})`,
+      // R102 review P2-2 — a loyalty-uncovered record is NOT an unapplied payment (the order IS paid): its own wording,
+      // so nobody re-applies or refunds a valid order on the strength of the generic title.
+      title:     t.reason === 'loyalty_points_uncovered'
+        ? `Remise fidélité non couverte — commande PAYÉE et confirmée, points non débités (${t.targetId ?? '?'})`
+        : `Paiement Stripe encaissé mais non appliqué (${t.reason})`,
       facts:     { ...facts, durable },
     })
   } catch {
@@ -195,7 +203,7 @@ export async function tracePaidNotApplied(t: PaidNotAppliedTrace): Promise<boole
     await recordAdminAudit({
       actorId:    WEBHOOK_ACTOR_ID,
       actorEmail: null,
-      action:     'payment.not_applied',
+      action:     t.reason === 'loyalty_points_uncovered' ? 'loyalty.discount_uncovered' : 'payment.not_applied',
       targetType: t.targetType,
       targetId:   t.targetId,
       metadata:   { ...facts, durable },

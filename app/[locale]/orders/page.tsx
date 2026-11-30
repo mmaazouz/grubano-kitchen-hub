@@ -93,10 +93,15 @@ async function loadData(
   // R101 — return the loyalty points held by orders that can no longer be paid (just expired above, cancelled, or
   // settled offline). GLOBAL scan on purpose: a release returns no data (no tenant exposure) and a tenant-scoped
   // read of the shared hold table could be starved by other tenants. Bounded + keyset-paged. Best-effort.
-  try {
-    await sweepStaleHolds(prisma, { all: true })
-  } catch (err) {
-    console.error('[orders page] loyalty hold sweep failed (page proceeds):', err)
+  // R102 — once the dedicated cron (POST /api/loyalty/holds/sweep) is scheduled, LOYALTY_HOLD_SWEEP_CRON=true stops
+  // this page-triggered global sweep (unset/any other value ⇒ R101 behaviour, unchanged). The customer-scoped sweep
+  // of POST /api/orders is kept either way (it frees THIS customer's points for THIS order).
+  if (process.env.LOYALTY_HOLD_SWEEP_CRON !== 'true') {
+    try {
+      await sweepStaleHolds(prisma, { all: true })
+    } catch (err) {
+      console.error('[orders page] loyalty hold sweep failed (page proceeds):', err)
+    }
   }
 
   // Menu items across the operator's brands — for the stock-out picker (the

@@ -275,17 +275,35 @@ const isSettledOffline = (paymentStatus: string | null | undefined): boolean =>
  *                                                           settling order), then release
  *   • anything else (received / …)                        → left alone
  */
+/** Keyset position of the sweep: the last live-hold row scanned, ordered by (createdAt, id). */
+export type SweepCursor = { createdAt: Date; id: string }
+
+export interface SweepResult {
+  released:   number
+  expired:    number
+  /** live-hold rows read by this call (<= maxScan) */
+  scanned:    number
+  /** R102 — where to resume when this call stopped on its bound; null when it reached the end of the live holds. */
+  nextCursor: SweepCursor | null
+}
+
 export async function sweepStaleHolds(
   db: Db,
   scope: SweepScope,
   now: Date = new Date(),
-): Promise<{ released: number; expired: number }> {
+  // R102 — the dedicated cron chains bounded calls: `startAfter` resumes after a previous call's `nextCursor`,
+  // `maxScan` lowers the per-call bound (never above SWEEP_MAX_SCAN). Omitted ⇒ the R101 behaviour, unchanged.
+  // `deadline` (epoch ms): no NEW batch is read once it has passed (the current batch of <= 200 finishes).
+  opts: { startAfter?: SweepCursor | null; maxScan?: number; deadline?: number } = {},
+): Promise<SweepResult> {
   const cutoff = awaitingPaymentCutoff(now)
   const onlyRestaurant = 'restaurantId' in scope ? scope.restaurantId : null
+  const maxScan = Math.max(1, Math.min(SWEEP_MAX_SCAN, Math.floor(opts.maxScan ?? SWEEP_MAX_SCAN)))
   let released = 0
   let expired = 0
   let scanned = 0
-  let cursor: { createdAt: Date; id: string } | null = null
+  let cursor: SweepCursor | null = opts.startAfter ?? null
+  let exhausted = false
 
   const releaseOne = async (orderId: string): Promise<void> => {
     try {
@@ -295,7 +313,7 @@ export async function sweepStaleHolds(
     }
   }
 
-  while (scanned < SWEEP_MAX_SCAN) {
+  while (scanned < maxScan && !(opts.deadline !== undefined && Date.now() > opts.deadline)) {
     const holds: Array<{ id: string; orderId: string | null; createdAt: Date }> = await db.loyaltyTransaction.findMany({
       where: {
         type: REDEEM_HOLD_TYPE,
@@ -306,9 +324,9 @@ export async function sweepStaleHolds(
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select:  { id: true, orderId: true, createdAt: true },
-      take:    Math.min(SWEEP_BATCH, SWEEP_MAX_SCAN - scanned),
+      take:    Math.min(SWEEP_BATCH, maxScan - scanned),
     })
-    if (holds.length === 0) break
+    if (holds.length === 0) { exhausted = true; break }
     scanned += holds.length
     const last = holds[holds.length - 1]
     cursor = { createdAt: last.createdAt, id: last.id }
@@ -347,9 +365,10 @@ export async function sweepStaleHolds(
         console.error('[loyalty-hold] sweep failed for order', orderId, e instanceof Error ? e.message : e)
       }
     }
-    if (holds.length < SWEEP_BATCH) break
+    if (holds.length < Math.min(SWEEP_BATCH, maxScan - (scanned - holds.length))) { exhausted = true; break }
   }
-  return { released, expired }
+  // Not exhausted but nothing read yet (deadline already passed): resume from the very start, never report "done".
+  return { released, expired, scanned, nextCursor: exhausted ? null : (cursor ?? { createdAt: new Date(0), id: '' }) }
 }
 
 // ── 5. refund base ────────────────────────────────────────────────────────────────────────────────────

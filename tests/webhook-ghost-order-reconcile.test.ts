@@ -160,11 +160,26 @@ describe('idempotent replay — condition (1)', () => {
 })
 
 describe('nominal path (not expired) — byte-identical', () => {
+  it('R102 — the order expired between the read and the paid write (CAS count 0) → 500, never PAID+EXPIRED', async () => {
+    db.order.findUnique.mockResolvedValue({ id: 'o1', status: 'awaiting_payment', total: 105, paymentStatus: 'pending', stripePaymentIntentId: 'pi_1' })
+    db.order.updateMany.mockResolvedValueOnce({ count: 0 })
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const res = await fire()
+    expect(res.status).toBe(500)
+    expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.updateMany).toHaveBeenCalledTimes(1) // no reveal attempted
+    expect(err.mock.calls.some((c) => String(c[0]).includes('not confirmed by the conditional write'))).toBe(true)
+    err.mockRestore()
+  })
+
   it('awaiting_payment order → paid + reveal flip, no reconcile branch touched', async () => {
     db.order.findUnique.mockResolvedValue({ id: 'o1', status: 'awaiting_payment', total: 105, paymentStatus: 'pending', stripePaymentIntentId: 'pi_1' })
     const res = await fire()
     expect(await res.json()).toMatchObject({ order: 'paid' })
-    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { paymentStatus: 'paid', stripePaymentIntentId: 'pi_1' } })
+    // R102 — the paid write is a compare-and-set on "not expired" (an expiry landing between the read and the write
+    // must never leave a PAID + EXPIRED order); the data written is unchanged.
+    expect(db.order.updateMany).toHaveBeenCalledWith({ where: { id: 'o1', status: { not: 'expired' } }, data: { paymentStatus: 'paid', stripePaymentIntentId: 'pi_1' } })
+    expect(db.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ paymentStatus: 'paid' }) }))
     expect(db.order.updateMany).toHaveBeenCalledWith({ where: { id: 'o1', status: 'awaiting_payment' }, data: { status: 'received' } })
     expect(refund.executeRefund).not.toHaveBeenCalled()
     expect(emails.sendAdminGhostOrderAlert).not.toHaveBeenCalled()

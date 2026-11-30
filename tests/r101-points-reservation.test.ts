@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { Prisma } from '@prisma/client'
 
 // ── R101 — atomic loyalty-points RESERVATION ───────────────────────────────────────────────────────
@@ -50,6 +50,8 @@ const other = {
   refund: { findMany: vi.fn() },
   reservation: { findFirst: vi.fn(), findUnique: vi.fn() },
   tableTicket: { findUnique: vi.fn() },
+  // R102 — the durable uncovered-discount record (lib/loyalty-uncovered → R99 ledger)
+  stripePaymentException: { create: vi.fn(), updateMany: vi.fn() },
 }
 vi.mock('@/lib/prisma', () => ({
   prisma: new Proxy({}, {
@@ -1015,5 +1017,71 @@ describe('R101 re-review · P3-A the consumption comment describes the strict be
   it('no stale "a failure never fails the webhook" claim next to the main-path consumption', () => {
     const s = readFileSync('app/api/webhooks/stripe/route.ts', 'utf8')
     expect(s).not.toContain('Best-effort: a failure never fails the webhook (the money is already')
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+describe('R102 · an uncovered loyalty discount is DURABLY recorded (never only a log line)', () => {
+  beforeEach(() => {
+    other.stripePaymentException.create.mockResolvedValue({ id: 'spe1' })
+    other.stripePaymentException.updateMany.mockResolvedValue({ count: 1 })
+  })
+
+  it('main paid path, hold released then balance spent elsewhere → 200 + ONE durable row keyed by the order', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    W.heldOrder('o1', 15, { total: 10 })
+    const m = await hold()
+    W.s.orders.get('o1')!.status = 'cancelled'
+    await m.releaseHeldPoints(W.client, { orderId: 'o1' })
+    W.cust().pointsBalance = 4
+    const res = await fire('payment_intent.succeeded', pi('o1'))
+    expect(res.status).toBe(200)
+    expect(W.cust().pointsBalance).toBe(4)
+    expect(other.stripePaymentException.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      eventId: 'loyalty_uncovered:o1', reason: 'loyalty_points_uncovered', targetType: 'order', targetId: 'o1',
+      paymentIntentId: 'pi_o1', state: 'open', currency: 'eur',
+    }) })
+    err.mockRestore()
+  })
+
+  it('the durable row CANNOT be written on the strict path → 500 so Stripe redelivers (never a silent 200)', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    other.stripePaymentException.create.mockRejectedValue(new Error('table missing'))
+    W.heldOrder('o1', 15, { total: 10 })
+    const m = await hold()
+    W.s.orders.get('o1')!.status = 'cancelled'
+    await m.releaseHeldPoints(W.client, { orderId: 'o1' })
+    W.cust().pointsBalance = 4
+    const res = await fire('payment_intent.succeeded', pi('o1'))
+    expect(res.status).toBe(500)
+    expect(W.cust().pointsBalance).toBe(4)
+    err.mockRestore()
+  })
+
+  it('a COVERED consumption writes no exception row', async () => {
+    W.heldOrder('o1', 15, { total: 10 })
+    await fire('payment_intent.succeeded', pi('o1'))
+    expect(other.stripePaymentException.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('R102 · dedicated sweep route + page flag (wiring)', () => {
+  it('POST /api/loyalty/holds/sweep is fail-closed without CRON_SECRET and with a wrong bearer', async () => {
+    const { POST } = await import('@/app/api/loyalty/holds/sweep/route')
+    const saved = process.env.CRON_SECRET
+    delete process.env.CRON_SECRET
+    expect((await POST(new Request('http://x/api/loyalty/holds/sweep', { method: 'POST', headers: { authorization: 'Bearer ' } }))).status).toBe(401)
+    process.env.CRON_SECRET = 's3cret'
+    expect((await POST(new Request('http://x/api/loyalty/holds/sweep', { method: 'POST', headers: { authorization: 'Bearer nope' } }))).status).toBe(401)
+    if (saved === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = saved
+  })
+
+  it('the orders page skips its GLOBAL sweep only when LOYALTY_HOLD_SWEEP_CRON is exactly "true"', () => {
+    const src = readFileSync('app/[locale]/orders/page.tsx', 'utf8')
+    expect(src).toMatch(/if \(process\.env\.LOYALTY_HOLD_SWEEP_CRON !== 'true'\) \{\s*try \{\s*await sweepStaleHolds\(prisma, \{ all: true \}\)/)
+  })
+
+  it('no app/api/cron directory is introduced (claims J-M54 pin stays true)', () => {
+    expect(existsSync('app/api/cron')).toBe(false)
   })
 })
