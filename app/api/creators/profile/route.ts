@@ -16,10 +16,13 @@ export const dynamic = 'force-dynamic'
 //   PATCH → updates ONLY the editable PROFILE/DISPLAY fields of the caller's own row.
 //
 // SECURITY:
-//   • OWNER-ONLY: the row is always resolved from the SESSION e-mail (Creator.email
-//     is @unique) — NEVER from a client-supplied id. update targets where:{ email }
-//     → no IDOR.
-//   • ROLE: 401 if unauthenticated; 403 if the session e-mail has no Creator row.
+//   • OWNER-ONLY: the row is always resolved from the session OPERATOR (stable
+//     session.user.id → DB e-mail; Creator.email is @unique) — NEVER from the JWT e-mail
+//     (can be stale/reassigned) nor from a client-supplied id. update targets the row
+//     id read in the same request → no IDOR.
+//   • ROLE: 401 if unauthenticated / unknown operator; 403 if the operator is not
+//     active|pending_review, does not hold the 'creator' role (primary ∪ OperatorRole),
+//     or the DB e-mail has no Creator row.
 //   • WHITELIST: the Zod schema lists ONLY the editable profile fields; zod strips
 //     unknown keys and the Prisma `data` is built field-by-field, so locked fields
 //     in the body are IGNORED and never written:
@@ -37,9 +40,41 @@ const patchSchema = z.object({
   tiktok:    z.string().max(120).optional(),
 })
 
-async function sessionEmail(): Promise<string | null> {
+// R93 — identity gate. Creator is keyed by the shared e-mail, and the JWT e-mail can be
+// STALE (e-mail changed, then reassigned to another account). So the caller is resolved
+// from the stable session id → Operator row, and ONLY the DB e-mail is used to select
+// the Creator row. Fail closed on any doubt (missing id/operator, non-login status, role
+// not held). pending_review keeps profile access, like the login.
+const ALLOWED_STATUSES = ['active', 'pending_review']
+const REQUIRED_ROLE = 'creator'
+
+type Gate = { ok: false; status: 401 | 403 } | { ok: true; email: string }
+
+async function gate(): Promise<Gate> {
   const session = await getServerSession(authOptions)
-  return session?.user?.email ?? null
+  const id = (session?.user as { id?: string } | undefined)?.id
+  if (typeof id !== 'string' || !id.trim()) return { ok: false, status: 401 }
+  // A DB error rejects here → caught by the route → 500, never a fallback to the JWT e-mail.
+  const op = await prisma.operator.findUnique({
+    where:  { id },
+    select: { id: true, email: true, role: true, status: true, operatorRoles: { select: { role: true } } },
+  })
+  if (!op) return { ok: false, status: 401 }
+  if (!ALLOWED_STATUSES.includes(op.status)) return { ok: false, status: 403 }
+  const roles = new Set<string>([op.role, ...(op.operatorRoles ?? []).map((r) => r.role)])
+  if (!roles.has(REQUIRED_ROLE)) return { ok: false, status: 403 }
+  if (typeof op.email !== 'string' || !op.email.trim()) return { ok: false, status: 403 }
+  return { ok: true, email: op.email }
+}
+
+const sameEmail = (a: unknown, b: string) =>
+  typeof a === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase()
+
+function deny(status: 401 | 403) {
+  return NextResponse.json(
+    { ok: false, error: status === 401 ? 'Non autorisé' : 'Profil créateur introuvable' },
+    { status },
+  )
 }
 
 export async function GET() {
@@ -48,8 +83,9 @@ export async function GET() {
   if (!isCreatorEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   try {
-    const email = await sessionEmail()
-    if (!email) return NextResponse.json({ ok: false, error: 'Non autorisé' }, { status: 401 })
+    const g = await gate()
+    if (!g.ok) return deny(g.status)
+    const email = g.email
 
     // Defence in depth: SELECT only the fields we expose — the payout / attribution
     // columns (totalEarnings, referralCode, referralLinkSlug, followers) and the
@@ -58,7 +94,8 @@ export async function GET() {
       where:  { email },
       select: { name: true, bio: true, instagram: true, tiktok: true, youtube: true, verified: true, isChef: true, isInfluencer: true, email: true },
     })
-    if (!c) return NextResponse.json({ ok: false, error: 'Profil créateur introuvable' }, { status: 403 })
+    // Ambiguous ownership (row e-mail ≠ operator e-mail) → deny, nothing exposed.
+    if (!c || !sameEmail(c.email, email)) return deny(403)
 
     return NextResponse.json({
       ok: true,
@@ -90,13 +127,14 @@ export async function PATCH(req: Request) {
   if (!isCreatorEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   try {
-    const email = await sessionEmail()
-    if (!email) return NextResponse.json({ ok: false, error: 'Non autorisé' }, { status: 401 })
+    const g = await gate()
+    if (!g.ok) return deny(g.status)
+    const email = g.email
 
-    // OWNER + ROLE gate: must already own a Creator row (resolved by session e-mail).
-    // No client id is ever read → no IDOR. A non-creator has no row → 403.
-    const existing = await prisma.creator.findUnique({ where: { email }, select: { id: true } })
-    if (!existing) return NextResponse.json({ ok: false, error: 'Profil créateur introuvable' }, { status: 403 })
+    // OWNER + ROLE gate: must already own a Creator row (resolved by the DB e-mail of the
+    // session operator). No client id is ever read → no IDOR. A non-creator has no row → 403.
+    const existing = await prisma.creator.findUnique({ where: { email }, select: { id: true, email: true } })
+    if (!existing || !sameEmail(existing.email, email)) return deny(403)
 
     const body = await req.json().catch(() => null)
     const parsed = patchSchema.safeParse(body)
@@ -108,8 +146,10 @@ export async function PATCH(req: Request) {
     // WHITELISTED display fields ONLY. youtube / verified / isChef / isInfluencer /
     // email / totalEarnings / referralCode / referralLinkSlug are never referenced
     // here → impossible to mutate the verified channel, roles, login or payout data.
+    // The write targets the row id read above (not the e-mail again), so a row re-keyed
+    // between the check and the write can never be redirected to another creator.
     await prisma.creator.update({
-      where: { email },
+      where: { id: existing.id },
       data: {
         name:      d.name.trim(),
         bio:       d.bio.trim(),

@@ -1,11 +1,16 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 // ── PATCH/GET /api/supplier/profile — self-service profile edit (P5a, Agent 21) ─
-// Owner-only (session e-mail, never a client id → no IDOR), role-gated (no profile
-// → 403), whitelist (identity fields stripped & never written), validated.
+// Owner-only (session operator id → DB e-mail, never a client id nor the JWT e-mail → no
+// IDOR), role-gated (no profile → 403), whitelist (identity fields stripped & never
+// written), validated. R93: stale-JWT e-mail reassignment cases live in
+// tests/profile-routes-identity.test.ts.
 
 const { db, getSession } = vi.hoisted(() => ({
-  db: { supplierProfile: { findUnique: vi.fn(), update: vi.fn() } },
+  db: {
+    operator: { findUnique: vi.fn() },
+    supplierProfile: { findUnique: vi.fn(), update: vi.fn() },
+  },
   getSession: vi.fn(),
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -32,8 +37,10 @@ const VALID = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getSession.mockResolvedValue({ user: { email: 'm@primeurs.fr' } })
-  db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1' }) // caller owns a profile
+  // The JWT e-mail is deliberately STALE: only the session id is trusted.
+  getSession.mockResolvedValue({ user: { id: 'op1', email: 'stale@jwt.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'm@primeurs.fr', role: 'supplier', status: 'active', operatorRoles: [] })
+  db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1', email: 'm@primeurs.fr' }) // caller owns a profile
   db.supplierProfile.update.mockResolvedValue({})
 })
 
@@ -42,8 +49,10 @@ describe('PATCH /api/supplier/profile', () => {
     const res = await patch(VALID)
     expect(res.status).toBe(200)
     const arg = db.supplierProfile.update.mock.calls[0][0]
-    // Owner-only: the row is addressed by the SESSION e-mail, never a client id.
-    expect(arg.where).toEqual({ email: 'm@primeurs.fr' })
+    // Owner-only: the row is addressed by the id of the profile resolved from the DB
+    // e-mail of the session operator — never a client id, never the JWT e-mail.
+    expect(arg.where).toEqual({ id: 'sp1' })
+    expect(db.supplierProfile.findUnique.mock.calls[0][0].where).toEqual({ email: 'm@primeurs.fr' })
     expect(arg.data).toMatchObject({
       companyName: 'Primeurs Lyon', contactName: 'Marie', phone: '0600', city: 'Lyon',
       categories: ['fresh'], deliveryZones: ['Lyon'], minimumOrderCents: 5000, leadTimeDays: 2, paymentTerms: '30 jours',
@@ -53,7 +62,7 @@ describe('PATCH /api/supplier/profile', () => {
   it('(b) identity / login fields in the body are IGNORED (never written, no IDOR)', async () => {
     await patch({ ...VALID, siren: '999999999', officialName: 'HACK', verificationStatus: 'verified', status: 'active', email: 'other@x.fr', id: 'sp2', minimumOrderCents: 1 })
     const arg = db.supplierProfile.update.mock.calls[0][0]
-    expect(arg.where).toEqual({ email: 'm@primeurs.fr' }) // NOT other@x.fr / sp2
+    expect(arg.where).toEqual({ id: 'sp1' }) // NOT other@x.fr / sp2
     for (const k of ['siren', 'officialName', 'verificationStatus', 'status', 'email', 'id']) {
       expect(arg.data).not.toHaveProperty(k)
     }
@@ -84,7 +93,7 @@ describe('PATCH /api/supplier/profile', () => {
 describe('GET /api/supplier/profile', () => {
   it('returns the caller OWN profile (euros derived; identity surfaced read-only)', async () => {
     db.supplierProfile.findUnique.mockResolvedValue({
-      companyName: 'P', contactName: 'M', phone: null, city: null, categories: ['fresh'], deliveryZones: [],
+      email: 'm@primeurs.fr', companyName: 'P', contactName: 'M', phone: null, city: null, categories: ['fresh'], deliveryZones: [],
       minimumOrderCents: 5000, leadTimeDays: 2, paymentTerms: null,
       siren: '123456789', officialName: 'P SARL', verificationStatus: 'verified', status: 'active',
     })

@@ -10,7 +10,7 @@ vi.mock('next-auth', () => ({ getServerSession: sessionMock }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 
 const { db, ensureOp, propagate } = vi.hoisted(() => ({
-  db: { prestataireProfile: { findUnique: vi.fn(), update: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, prestataireProfile: { findUnique: vi.fn(), update: vi.fn() } },
   ensureOp: vi.fn(),
   propagate: vi.fn(),
 }))
@@ -35,6 +35,8 @@ beforeEach(() => {
   ON()
   db.prestataireProfile.findUnique.mockResolvedValue({ id: 'pp1', email: 'p@x.fr', companyName: 'Elec', contactName: 'Sami', status: 'pending', siren: '123456789', officialName: 'ELEC SARL', verificationStatus: 'verified' })
   db.prestataireProfile.update.mockResolvedValue({})
+  // R93 — profile routes resolve the caller by session id → DB operator (JWT e-mail is never trusted).
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'p@x.fr', role: 'prestataire', status: 'active', operatorRoles: [] })
   ensureOp.mockResolvedValue({ ok: true })
   propagate.mockResolvedValue(undefined)
 })
@@ -84,7 +86,7 @@ describe('POST /api/prestataire/admin/status — admin-only + flag-gated', () =>
 
 describe('/api/prestataire/profile — owner-scoped + whitelist + flag-gated', () => {
   it('GET flag OFF → 404', async () => {
-    OFF(); sessionMock.mockResolvedValue({ user: { email: 'p@x.fr' } })
+    OFF(); sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'p@x.fr' } })
     expect((await profileGet()).status).toBe(404)
   })
   it('GET no session → 401', async () => {
@@ -92,13 +94,13 @@ describe('/api/prestataire/profile — owner-scoped + whitelist + flag-gated', (
     expect((await profileGet()).status).toBe(401)
   })
   it('GET not a prestataire → 403', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'x@x.fr' } })
+    sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'x@x.fr' } })
     db.prestataireProfile.findUnique.mockResolvedValue(null)
     expect((await profileGet()).status).toBe(403)
   })
   it('PATCH whitelists operational fields ONLY — identity/status are ignored, never written', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'p@x.fr' } })
-    db.prestataireProfile.findUnique.mockResolvedValue({ id: 'pp1' })
+    sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'p@x.fr' } })
+    db.prestataireProfile.findUnique.mockResolvedValue({ id: 'pp1', email: 'p@x.fr' })
     const res = await profilePatch(new Request('http://x', {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       // attempt to mutate identity/status via the body — must be stripped
@@ -111,13 +113,14 @@ describe('/api/prestataire/profile — owner-scoped + whitelist + flag-gated', (
     expect(data.status).toBeUndefined()
     expect(data.verificationStatus).toBeUndefined()
   })
-  it('PATCH owner-scoped: the update targets the SESSION email (no client id)', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'p@x.fr' } })
-    db.prestataireProfile.findUnique.mockResolvedValue({ id: 'pp1' })
+  it('PATCH owner-scoped: the update targets the profile id resolved from the session operator DB email (no client id)', async () => {
+    sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'stale@jwt.fr' } })
+    db.prestataireProfile.findUnique.mockResolvedValue({ id: 'pp1', email: 'p@x.fr' })
     await profilePatch(new Request('http://x', {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ companyName: 'Elec Pro', contactName: 'Sami' }),
     }))
-    expect(db.prestataireProfile.update.mock.calls[0][0].where).toEqual({ email: 'p@x.fr' })
+    expect(db.prestataireProfile.findUnique.mock.calls[0][0].where).toEqual({ email: 'p@x.fr' })
+    expect(db.prestataireProfile.update.mock.calls[0][0].where).toEqual({ id: 'pp1' })
   })
 })
