@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { sendPartnerStatusEmail } from '@/lib/transactional-emails'
 import { isInfluencerEnabled, listVerificationRequests, decideVerification } from '@/lib/influencer-verification'
@@ -19,19 +18,12 @@ export const dynamic = 'force-dynamic'
 //        INFLUENCER_ENABLED (404 OFF). 100% OFF the money path (no commission/payout effect
 //        — the verified tier's better commission is the separate INF-3 brick).
 
-function adminFromSession(user: { id?: string; email?: string; role?: string; roles?: string[] } | undefined): { ok: boolean; id: string | null } {
-  if (!user) return { ok: false, id: null }
-  const isAdmin = user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin'))
-  return { ok: isAdmin, id: user.id ?? user.email ?? null }
-}
-
 export async function GET(req: Request) {
   if (!isInfluencerEnabled()) return NextResponse.json({ error: 'Introuvable' }, { status: 404 })
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { id?: string; email?: string; role?: string; roles?: string[] } | undefined
-  const admin = adminFromSession(user)
-  if (!user)     return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  if (!admin.ok) return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
 
   const status = new URL(req.url).searchParams.get('status') ?? undefined
   const requests = await listVerificationRequests(status && ['pending', 'approved', 'rejected'].includes(status) ? status : undefined)
@@ -47,16 +39,16 @@ export async function POST(req: Request) {
   const limited = rateLimit(req, 'admin_influencer_verify', { limitDefault: 30, windowDefault: 60 })
   if (limited) return limited
   if (!isInfluencerEnabled()) return NextResponse.json({ error: 'Introuvable' }, { status: 404 })
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { id?: string; email?: string; role?: string; roles?: string[] } | undefined
-  const admin = adminFromSession(user)
-  if (!user)     return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  if (!admin.ok) return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
+  const user = gate.admin
 
   const parsed = decideSchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return NextResponse.json({ error: 'Données invalides' }, { status: 400 })
 
-  const out = await decideVerification(parsed.data.id, parsed.data.action, admin.id ?? 'admin')
+  const out = await decideVerification(parsed.data.id, parsed.data.action, user.id)
   if (out.ok) {
     // Email B4 (Agent 144) — notify the influencer/affiliate of the decision. POST-success,
     // BEST-EFFORT (never blocks the response); idempotent via sendOnce (validated once;
@@ -86,7 +78,7 @@ export async function POST(req: Request) {
         parsed.data.id, e instanceof Error ? e.message : e)
     }
     await recordAdminAudit({
-      actorId:    admin.id ?? 'admin',
+      actorId:    user.id,
       actorEmail: user.email ?? null,
       action:     'influencer.verify',
       targetType: 'affiliate',

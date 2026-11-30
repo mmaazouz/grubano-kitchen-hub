@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { sendAdminReconcileDigest } from '@/lib/admin-alerts'
 import { rateLimit } from '@/lib/rate-limit'
@@ -29,17 +28,10 @@ export async function GET(req: Request) {
     safeEqual(internalToken, internalExpected) // ADM7: constant-time
 
   if (!isInternal) {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-    const operator = await prisma.operator.findUnique({
-      where:  { email: session.user.email },
-      select: { role: true },
-    })
-    if (!operator || operator.role !== 'admin') {
-      return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
-    }
+    // R94 — re-read by the STABLE session id (DB status + PRIMARY role, rule unchanged), never the
+    // mutable JWT e-mail: a revoked/suspended admin or a re-assigned e-mail is refused.
+    const gate = await checkAdmin({ primaryOnly: true })
+    if (!gate.ok) return adminGateResponse(gate)
   }
 
   try {

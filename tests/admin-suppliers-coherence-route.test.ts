@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 // one-directional (clear only), NON-money / NON-status (flips ONLY the visibility flag).
 
 const { db, getSession } = vi.hoisted(() => ({
-  db: { supplierProfile: { findUnique: vi.fn(), update: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, operatorRole: { findMany: vi.fn() }, supplierProfile: { findUnique: vi.fn(), update: vi.fn() } },
   getSession: vi.fn(),
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -14,6 +14,15 @@ vi.mock('next-auth', () => ({ getServerSession: getSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 
 import { POST } from '@/app/api/admin/suppliers/coherence/route'
+
+// R94 — admin re-read from the DB by session id (JWT role/roles claims no longer trusted).
+// `caller` models the DB state of the signed-in operator (primary role + OperatorRole rows).
+const caller: { row: Record<string, unknown> | null; roles: string[] } = { row: null, roles: [] }
+function asUser(sess: { mockResolvedValue: (v: unknown) => unknown }, user: { role?: string; roles?: string[] } | null) {
+  sess.mockResolvedValue(user ? { user: { id: 'u1', email: 'jwt@x.fr' } } : null)
+  caller.row   = user ? { id: 'u1', role: user.role ?? 'consumer', name: 'U', email: 'u@x.fr', status: 'active' } : null
+  caller.roles = user?.roles ?? []
+}
 
 // P0-06 — rôle(s) ouvert(s) pour ces tests : la surface est désormais derrière un
 // flag de rôle (404 OFF — prouvé par tests/role-locks.test.ts) ; ici on teste la
@@ -28,6 +37,8 @@ const post = (body: unknown) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockImplementation(async () => caller.row)
+  db.operatorRole.findMany.mockImplementation(async () => caller.roles.map(role => ({ role })))
   db.supplierProfile.update.mockResolvedValue({})
 })
 
@@ -40,14 +51,14 @@ describe('POST /api/admin/suppliers/coherence', () => {
   })
 
   it('403 for a non-admin', async () => {
-    getSession.mockResolvedValue({ user: { role: 'supplier' } })
+    asUser(getSession, { role: 'supplier' })
     const res = await post({ email: 'a@b.fr' })
     expect(res.status).toBe(403)
     expect(db.supplierProfile.update).not.toHaveBeenCalled()
   })
 
   it('admin + pending → clears the flag (pending=false → visible)', async () => {
-    getSession.mockResolvedValue({ user: { role: 'admin' } })
+    asUser(getSession, { role: 'admin' })
     db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1', marketplaceCoherencePending: true })
     const res = await post({ email: 'A@B.fr' })
     expect(res.status).toBe(200)
@@ -57,7 +68,7 @@ describe('POST /api/admin/suppliers/coherence', () => {
   })
 
   it('idempotent: already cleared → no write', async () => {
-    getSession.mockResolvedValue({ user: { roles: ['admin'] } })
+    asUser(getSession, { roles: ['admin'] })
     db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1', marketplaceCoherencePending: false })
     const res = await post({ email: 'a@b.fr' })
     expect(res.status).toBe(200)
@@ -65,14 +76,14 @@ describe('POST /api/admin/suppliers/coherence', () => {
   })
 
   it('404 when the supplier does not exist', async () => {
-    getSession.mockResolvedValue({ user: { role: 'admin' } })
+    asUser(getSession, { role: 'admin' })
     db.supplierProfile.findUnique.mockResolvedValue(null)
     const res = await post({ email: 'a@b.fr' })
     expect(res.status).toBe(404)
   })
 
   it('NON-money / NON-status: clears ONLY the visibility flag (never status/payout)', async () => {
-    getSession.mockResolvedValue({ user: { role: 'admin' } })
+    asUser(getSession, { role: 'admin' })
     db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1', marketplaceCoherencePending: true })
     await post({ email: 'a@b.fr' })
     const data = db.supplierProfile.update.mock.calls[0][0].data

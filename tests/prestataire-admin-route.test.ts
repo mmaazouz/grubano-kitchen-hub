@@ -10,7 +10,7 @@ vi.mock('next-auth', () => ({ getServerSession: sessionMock }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 
 const { db, ensureOp, propagate } = vi.hoisted(() => ({
-  db: { operator: { findUnique: vi.fn() }, prestataireProfile: { findUnique: vi.fn(), update: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, operatorRole: { findMany: vi.fn() }, prestataireProfile: { findUnique: vi.fn(), update: vi.fn() } },
   ensureOp: vi.fn(),
   propagate: vi.fn(),
 }))
@@ -36,20 +36,30 @@ beforeEach(() => {
   db.prestataireProfile.findUnique.mockResolvedValue({ id: 'pp1', email: 'p@x.fr', companyName: 'Elec', contactName: 'Sami', status: 'pending', siren: '123456789', officialName: 'ELEC SARL', verificationStatus: 'verified' })
   db.prestataireProfile.update.mockResolvedValue({})
   // R93 — profile routes resolve the caller by session id → DB operator (JWT e-mail is never trusted).
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'p@x.fr', role: 'prestataire', status: 'active', operatorRoles: [] })
+  // R94 — admin routes re-read the operator by session id (JWT role/roles never trusted):
+  //   adm1 = primary admin, adm2 = restaurant + secondary OperatorRole 'admin', res1 = restaurant (non-admin).
+  const ROWS: Record<string, Record<string, unknown>> = {
+    op1:  { id: 'op1',  email: 'p@x.fr',   role: 'prestataire', name: 'P', status: 'active', operatorRoles: [] },
+    adm1: { id: 'adm1', email: 'a@x.fr',   role: 'admin',       name: 'A', status: 'active' },
+    adm2: { id: 'adm2', email: 'a2@x.fr',  role: 'restaurant',  name: 'A2', status: 'active' },
+    res1: { id: 'res1', email: 'r@x.fr',   role: 'restaurant',  name: 'R', status: 'active' },
+  }
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id?: string } }) => (where?.id ? ROWS[where.id] ?? null : null))
+  db.operatorRole.findMany.mockImplementation(async ({ where }: { where: { operatorId: string } }) =>
+    where.operatorId === 'adm2' ? [{ role: 'admin' }] : [])
   ensureOp.mockResolvedValue({ ok: true })
   propagate.mockResolvedValue(undefined)
 })
 afterEach(() => { OFF() })
 
 describe('POST /api/prestataire/approve — admin-only + flag-gated', () => {
-  const admin = () => sessionMock.mockResolvedValue({ user: { role: 'admin' } })
+  const admin = () => sessionMock.mockResolvedValue({ user: { id: 'adm1' } })
   it('flag OFF → 404', async () => {
     OFF(); admin()
     expect((await json(approve, { email: 'p@x.fr' })).status).toBe(404)
   })
   it('non-admin → 403', async () => {
-    sessionMock.mockResolvedValue({ user: { role: 'restaurant' } })
+    sessionMock.mockResolvedValue({ user: { id: 'res1' } })
     expect((await json(approve, { email: 'p@x.fr' })).status).toBe(403)
   })
   it('admin → flips to active + activates the login (cumul-safe)', async () => {
@@ -62,13 +72,13 @@ describe('POST /api/prestataire/approve — admin-only + flag-gated', () => {
 })
 
 describe('POST /api/prestataire/admin/status — admin-only + flag-gated', () => {
-  const admin = () => sessionMock.mockResolvedValue({ user: { roles: ['admin'] } })
+  const admin = () => sessionMock.mockResolvedValue({ user: { id: 'adm2' } })
   it('flag OFF → 404', async () => {
     OFF(); admin()
     expect((await json(adminStatus, { email: 'p@x.fr', status: 'active' })).status).toBe(404)
   })
   it('non-admin → 403', async () => {
-    sessionMock.mockResolvedValue({ user: { role: 'restaurant' } })
+    sessionMock.mockResolvedValue({ user: { id: 'res1' } })
     expect((await json(adminStatus, { email: 'p@x.fr', status: 'suspended' })).status).toBe(403)
   })
   it('admin suspend → status updated, NO login activation (only active activates)', async () => {

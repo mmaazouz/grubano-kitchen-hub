@@ -40,8 +40,8 @@ describe('auth', () => {
     expect((await get({ 'x-internal-token': 'nope' })).status).toBe(401)
   })
   it('consumer session → 403', async () => {
-    session.mockResolvedValue({ user: { email: 'c@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'consumer' })
+    session.mockResolvedValue({ user: { id: 'u1', email: 'c@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'consumer', name: 'C', email: 'c@x.fr', status: 'active' })
     expect((await get()).status).toBe(403)
   })
   it('valid X-Internal-Token → 200 (no session lookup)', async () => {
@@ -50,8 +50,8 @@ describe('auth', () => {
     expect(session).not.toHaveBeenCalled()
   })
   it('admin session → 200', async () => {
-    session.mockResolvedValue({ user: { email: 'a@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    session.mockResolvedValue({ user: { id: 'a1', email: 'a@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'a1', role: 'admin', name: 'A', email: 'a@x.fr', status: 'active' })
     expect((await get()).status).toBe(200)
   })
 })

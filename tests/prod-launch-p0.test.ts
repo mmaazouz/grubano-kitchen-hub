@@ -261,9 +261,13 @@ describe('PROD-4 — no numbered invoice is issued with a placeholder legal iden
     const src = read(ROUTE)
     const guard = src.indexOf('isLegalInfoComplete()')
     expect(guard, 'the guard is absent').toBeGreaterThan(0)
-    // …compared against the CALL, not the import: `getServerSession` and `issueInvoice` both appear in
+    // …compared against the CALL, not the import: `checkAdmin` and `issueInvoice` both appear in
     // the import block at the top of the file, which is trivially before any guard.
-    expect(guard).toBeLessThan(src.indexOf('getServerSession(authOptions)'))
+    // R94: the admin auth call is now `checkAdmin(` (DB re-read by session id) — the pin still proves
+    // the legal-identity refusal precedes authentication and issuance, and the call must exist.
+    const authCall = src.indexOf('await checkAdmin(')
+    expect(authCall, 'the admin auth call is absent').toBeGreaterThan(0)
+    expect(guard).toBeLessThan(authCall)
     expect(guard).toBeLessThan(src.indexOf('await issueInvoice('))
     expect(src).toContain("code:  'legal_identity_incomplete'")
     expect(src).toMatch(/409/)

@@ -83,8 +83,8 @@ describe('POST /api/admin/refunds/run — gate + auth', () => {
   })
 
   it('flag ON + wrong token + non-admin session → 403, no refund', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'resto@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'restaurant' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'resto@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'restaurant', name: 'N', email: 'u1@x.fr', status: 'active' })
     const res = await post({ token: 'nope' })
     expect(res.status).toBe(403)
     expect(execMock).not.toHaveBeenCalled()
@@ -98,8 +98,8 @@ describe('POST /api/admin/refunds/run — gate + auth', () => {
   })
 
   it('admin session → runs', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'admin@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'admin@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'admin', name: 'N', email: 'u1@x.fr', status: 'active' })
     const res = await post()
     expect(res.status).toBe(200)
     expect(execMock).toHaveBeenCalledTimes(1)

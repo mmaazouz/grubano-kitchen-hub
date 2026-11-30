@@ -65,16 +65,16 @@ describe('POST /api/admin/creator-earnings/mature — cron security', () => {
   })
 
   it('no token but ADMIN session → runs (existing session fallback)', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'admin@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'admin@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'admin', name: 'N', email: 'u1@x.fr', status: 'active' })
     const res = await post()
     expect(res.status).toBe(200)
     expect(matureMock).toHaveBeenCalledTimes(1)
   })
 
   it('no token + non-admin/non-restaurant session → 403, maturation NOT run', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'consumer@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'consumer' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'consumer@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'consumer', name: 'N', email: 'u1@x.fr', status: 'active' })
     const res = await post()
     expect(res.status).toBe(403)
     expect(matureMock).not.toHaveBeenCalled()

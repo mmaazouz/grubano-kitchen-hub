@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 const { auth, db, logiAcct } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
-  db: { logisticsProfile: { findUnique: vi.fn(), update: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, operatorRole: { findMany: vi.fn() }, logisticsProfile: { findUnique: vi.fn(), update: vi.fn() } },
   logiAcct: { isLogisticsEnabled: () => process.env.LOGISTICS_ENABLED === 'true', isCourierActivationEnabled: vi.fn(), ensureLogisticsOperator: vi.fn() },
 }))
 vi.mock('next-auth', () => ({ getServerSession: auth.getServerSession }))
@@ -24,17 +24,28 @@ import { POST as activate } from '@/app/api/admin/logistics/activation/route'
 beforeEach(() => { process.env.LOGISTICS_ENABLED = 'true' })
 afterEach(() => { delete process.env.LOGISTICS_ENABLED })
 
+// R94 — the admin gate re-reads the operator from the DB by SESSION ID (JWT role/roles never trusted).
+// `caller` models that DB state (primary role + OperatorRole rows).
+const caller: { row: Record<string, unknown> | null; roles: string[] } = { row: null, roles: [] }
+const setCaller = (role: string, roles: string[] = []) => {
+  caller.row = { id: 'u1', role, name: 'U', email: 'u@x.fr', status: 'active' }
+  caller.roles = roles
+}
+
 const VALID = { insuranceInsurer: 'AXA', insurancePolicyNumber: 'P-123', insuranceExpiry: '2027-01-01', rcProInsurer: 'MAAF', rcProPolicyNumber: 'RC-9' }
 const post = (body?: unknown) => new Request('http://t/x', { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
 const patch = (body?: unknown) => new Request('http://t/x', { method: 'PATCH', body: body === undefined ? undefined : JSON.stringify(body) })
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockImplementation(async () => caller.row)
+  db.operatorRole.findMany.mockImplementation(async () => caller.roles.map(role => ({ role })))
+  caller.row = null; caller.roles = []
   logiAcct.ensureLogisticsOperator.mockResolvedValue({ ok: true })
 })
 
 describe('⭐ GUARDRAIL — admin activation requires LOGISTICS_COURIER_ACTIVATION_ENABLED', () => {
-  beforeEach(() => auth.getServerSession.mockResolvedValue({ user: { roles: ['admin'] } }))
+  beforeEach(() => { auth.getServerSession.mockResolvedValue({ user: { id: 'u1', email: 'jwt@x.fr' } }); setCaller('restaurant', ['admin']) })
 
   it('flag OFF → 409 activation_disabled, NO profile update, NO operator activation', async () => {
     logiAcct.isCourierActivationEnabled.mockReturnValue(false)
@@ -75,7 +86,8 @@ describe('admin activation — auth', () => {
   it('401 no session, 403 non-admin', async () => {
     auth.getServerSession.mockResolvedValueOnce(null)
     expect((await activate(post({ email: 'c@x.fr' }))).status).toBe(401)
-    auth.getServerSession.mockResolvedValueOnce({ user: { roles: ['restaurant'] } })
+    setCaller('restaurant', ['restaurant'])
+    auth.getServerSession.mockResolvedValueOnce({ user: { id: 'u1', email: 'jwt@x.fr' } })
     expect((await activate(post({ email: 'c@x.fr' }))).status).toBe(403)
   })
 })

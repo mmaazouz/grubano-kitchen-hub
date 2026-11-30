@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const core = vi.hoisted(() => ({ reconcileLedger: vi.fn(async () => ({ ok: true, marker: 'core-result' })) }))
-const session = vi.hoisted(() => ({ value: null as null | { user: { email: string } } }))
+const session = vi.hoisted(() => ({ value: null as null | { user: { id: string; email: string } } }))
 const operator = vi.hoisted(() => ({ role: 'admin' as string | null }))
 
 vi.mock('@/lib/ledger-check-core', () => ({
@@ -15,7 +15,7 @@ vi.mock('@/lib/ledger-check-core', () => ({
     return { from: new Date('2026-08-29T00:00:00Z'), to: new Date('2026-09-05T00:00:00Z') }
   },
 }))
-vi.mock('@/lib/prisma', () => ({ prisma: { operator: { findUnique: async () => (operator.role ? { role: operator.role } : null) } } }))
+vi.mock('@/lib/prisma', () => ({ prisma: { operator: { findUnique: async () => (operator.role ? { id: 'u1', role: operator.role, name: 'N', email: 'admin@grubano.com', status: 'active' } : null) } } }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('next-auth', () => ({ getServerSession: async () => session.value }))
 vi.mock('@/lib/stripe', () => ({ getStripe: () => ({ tag: 'stripe' }) }))
@@ -93,7 +93,7 @@ describe('GET /api/admin/ledger/check — internal token', () => {
 
 describe('GET /api/admin/ledger/check — session fallback + window', () => {
   it('admin session → 200 ; non-admin session → 403 ; unknown operator → 403', async () => {
-    session.value = { user: { email: 'admin@grubano.com' } }
+    session.value = { user: { id: 'u1', email: 'admin@grubano.com' } }
     expect((await GET(req())).status).toBe(200)
     operator.role = 'restaurant'
     expect((await GET(req())).status).toBe(403)

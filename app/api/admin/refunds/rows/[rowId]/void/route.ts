@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/prisma'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { rateLimit } from '@/lib/rate-limit'
 import { recordAdminAudit } from '@/lib/admin-audit'
 import { sendAdminMoneyReviewAlert } from '@/lib/admin-alerts'
@@ -46,11 +44,14 @@ async function guard(req: Request): Promise<{ ok: true; actorId: string; actorEm
   if (!isVoidRailEnabled()) {
     return { ok: false, res: NextResponse.json({ error: 'Libération de ligne indisponible', gated: true }, { status: 403 }) }
   }
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return { ok: false, res: NextResponse.json({ error: 'Authentification requise' }, { status: 401 }) }
-  const operator = await prisma.operator.findUnique({ where: { email: session.user.email }, select: { id: true, role: true } })
-  if (!operator || operator.role !== 'admin') return { ok: false, res: NextResponse.json({ error: 'Accès refusé' }, { status: 403 }) }
-  return { ok: true, actorId: operator.id, actorEmail: session.user.email }
+  // R94 — re-read by the STABLE session id (DB status + PRIMARY role, rule unchanged), never the
+  // mutable JWT e-mail: a revoked/suspended admin or a re-assigned e-mail is refused.
+  const gate = await checkAdmin({ primaryOnly: true })
+  if (!gate.ok) {
+    if (gate.status === 401) return { ok: false, res: NextResponse.json({ error: 'Authentification requise' }, { status: 401 }) }
+    return { ok: false, res: adminGateResponse(gate) }
+  }
+  return { ok: true, actorId: gate.admin.id, actorEmail: gate.admin.email }
 }
 
 /** GET — la preuve, sans aucune écriture. C'est l'étape obligatoire avant toute libération. */

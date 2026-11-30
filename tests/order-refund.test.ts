@@ -17,6 +17,7 @@ const { db } = vi.hoisted(() => ({
   db: {
     order:      { findUnique: vi.fn(), update: vi.fn() },
     operator:   { findUnique: vi.fn() },
+    operatorRole: { findMany: vi.fn() },
     restaurant: { findUnique: vi.fn() },
   },
 }))
@@ -64,8 +65,8 @@ const makeReq = (body?: Record<string, unknown>) =>
   })
 const call = (body?: Record<string, unknown>) => POST(makeReq(body), { params: { id: 'o1' } })
 
-const ADMIN = { user: { id: 'adm1', email: 'admin@grubano.com', role: 'admin', roles: ['admin'] } }
-const RESTO = { user: { id: 'op1', email: 'resto@x.com', role: 'restaurant', roles: ['restaurant'] } }
+const ADMIN = { user: { id: 'adm1', email: 'admin@grubano.com' } }
+const RESTO = { user: { id: 'op1', email: 'resto@x.com' } }
 
 const paidOrder = {
   id: 'o1', restaurantId: 'rest1', consumerId: 'cust1',
@@ -84,7 +85,19 @@ beforeEach(() => {
   sessionMock.mockResolvedValue(ADMIN)
   auditMock.mockResolvedValue(undefined)
   db.order.findUnique.mockResolvedValue(paidOrder)
-  db.operator.findUnique.mockResolvedValue({ email: 'client@example.com', name: 'Client' })
+  // R94 — the admin gate re-reads the operator from the DB by SESSION ID (JWT role/roles never trusted);
+  // any other id is the route's customer-email lookup.
+  const GATE_ROWS: Record<string, { role: string; email: string; roles: string[] }> = {
+    adm1: { role: 'admin',      email: 'admin@grubano.com', roles: [] },
+    adm2: { role: 'restaurant', email: 'a2@grubano.com',    roles: ['admin'] },   // secondary admin (OperatorRole)
+    op1:  { role: 'restaurant', email: 'resto@x.com',       roles: [] },
+  }
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+    where?.id && GATE_ROWS[where.id]
+      ? { id: where.id, role: GATE_ROWS[where.id].role, name: 'N', email: GATE_ROWS[where.id].email, status: 'active' }
+      : { email: 'client@example.com', name: 'Client' })
+  db.operatorRole.findMany.mockImplementation(async ({ where }: { where: { operatorId: string } }) =>
+    (GATE_ROWS[where.operatorId]?.roles ?? []).map(role => ({ role })))
   db.restaurant.findUnique.mockResolvedValue({ name: 'Resto Test' })
   engineMock.mockResolvedValue(OK_OUTCOME)
   emailMock.mockResolvedValue(undefined)
@@ -134,7 +147,7 @@ describe('POST /api/orders/[id]/refund — P0-03 admin gate + audit', () => {
     expect(engineMock).not.toHaveBeenCalled()
     expect(auditMock).toHaveBeenCalledWith(expect.objectContaining({
       action: 'refund.denied', actorId: 'op1', targetType: 'order', targetId: 'o1',
-      metadata: expect.objectContaining({ reason: 'not_admin', role: 'restaurant' }),
+      metadata: expect.objectContaining({ reason: 'not_admin' }),
     }))
   })
 
@@ -148,7 +161,7 @@ describe('POST /api/orders/[id]/refund — P0-03 admin gate + audit', () => {
   })
 
   it('admin via the multi-role SET (primary role ≠ admin) is accepted', async () => {
-    sessionMock.mockResolvedValue({ user: { id: 'adm2', email: 'a2@grubano.com', role: 'restaurant', roles: ['restaurant', 'admin'] } })
+    sessionMock.mockResolvedValue({ user: { id: 'adm2', email: 'a2@grubano.com' } })
     expect((await call()).status).toBe(200)
   })
 })

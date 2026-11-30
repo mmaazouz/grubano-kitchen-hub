@@ -12,6 +12,8 @@ const { db } = vi.hoisted(() => ({
     tableTicket: { findUnique: vi.fn() },
     reservation: { findUnique: vi.fn() },
     restaurant:  { findUnique: vi.fn() },
+    operator:    { findUnique: vi.fn() },
+    operatorRole: { findMany: vi.fn() },
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -45,6 +47,9 @@ beforeEach(() => {
   flagMock.mockReturnValue(true)
   limitMock.mockReturnValue(null)
   sessionMock.mockResolvedValue(ADMIN)
+  // R94 — admin re-read from the DB by session id (JWT role/roles no longer trusted).
+  db.operator.findUnique.mockResolvedValue({ id: 'adm1', role: 'admin', name: 'A', email: 'admin@grubano.com', status: 'active' })
+  db.operatorRole.findMany.mockResolvedValue([])
   db.tableTicket.findUnique.mockResolvedValue({ id: 't1', restaurantId: 'r1', status: 'paid', stripePaymentIntentId: 'pi_t', reservationId: null })
   db.reservation.findUnique.mockResolvedValue({ id: 'rv1', restaurantId: 'r1', depositStatus: 'captured', stripePaymentIntentId: 'pi_d', email: null, customerName: 'C' })
   db.restaurant.findUnique.mockResolvedValue({ name: 'Resto' })

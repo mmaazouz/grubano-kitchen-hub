@@ -1,7 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { matureCreatorEarnings } from '@/lib/creator-earnings'
 import { rateLimit } from '@/lib/rate-limit'
 import { recordAdminAudit, CRON_ACTOR_ID } from '@/lib/admin-audit'
@@ -42,19 +40,12 @@ export async function POST(req: Request) {
     let actorId = CRON_ACTOR_ID
     let actorEmail: string | null = null
     if (!isInternal) {
-      const session = await getServerSession(authOptions)
-      if (!session?.user?.email) {
-        return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-      }
-      const operator = await prisma.operator.findUnique({
-        where:  { email: session.user.email },
-        select: { id: true, role: true },
-      })
-      if (!operator || !['admin', 'restaurant'].includes(operator.role)) {
-        return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
-      }
-      actorId = operator.id
-      actorEmail = session.user.email
+      // R94 — re-read by the STABLE session id (DB status + PRIMARY role, rule unchanged), never the
+      // mutable JWT e-mail: a revoked/suspended admin or a re-assigned e-mail is refused.
+      const gate = await checkAdmin({ primaryOnly: true, primaryRoles: ['admin', 'restaurant'] })
+      if (!gate.ok) return adminGateResponse(gate)
+      actorId = gate.admin.id
+      actorEmail = gate.admin.email
     }
 
     const summary = await matureCreatorEarnings()

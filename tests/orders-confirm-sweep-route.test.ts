@@ -57,16 +57,16 @@ describe('POST /api/admin/orders/confirm-sweep — auth', () => {
   })
 
   it('session ADMIN → 200', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'admin@grubano.com' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    sessionMock.mockResolvedValue({ user: { id: 'a1', email: 'admin@grubano.com' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'a1', role: 'admin', name: 'A', email: 'admin@grubano.com', status: 'active' })
     const res = await call()
     expect(res.status).toBe(200)
     expect(sweepMock).toHaveBeenCalledTimes(1)
   })
 
   it('session NON-admin (restaurant) → 403, zéro sweep', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'resto@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'restaurant' })
+    sessionMock.mockResolvedValue({ user: { id: 'r1', email: 'resto@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'r1', role: 'restaurant', name: 'R', email: 'resto@x.fr', status: 'active' })
     const res = await call()
     expect(res.status).toBe(403)
     expect(sweepMock).not.toHaveBeenCalled()

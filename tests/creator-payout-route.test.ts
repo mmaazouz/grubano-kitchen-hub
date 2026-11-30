@@ -64,8 +64,8 @@ describe('POST /api/admin/creator-payouts/run', () => {
   })
 
   it('(f) flag ON + wrong token + non-admin session → 403, no processing', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'resto@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'restaurant' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'resto@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'restaurant', name: 'N', email: 'u1@x.fr', status: 'active' })
     const res = await post({ token: 'nope' })
     expect(res.status).toBe(403)
     expect(runMock).not.toHaveBeenCalled()
@@ -79,8 +79,8 @@ describe('POST /api/admin/creator-payouts/run', () => {
   })
 
   it('(f) admin session → batch run', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'admin@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'admin@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'admin', name: 'N', email: 'u1@x.fr', status: 'active' })
     const res = await post()
     expect(res.status).toBe(200)
     expect(runMock).toHaveBeenCalledTimes(1)

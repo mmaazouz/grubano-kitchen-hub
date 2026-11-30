@@ -1,11 +1,10 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { getStripe } from '@/lib/stripe'
 import { rateLimit } from '@/lib/rate-limit'
 import { safeEqual } from '@/lib/safe-compare'
 import { reconcileLedger, resolveWindow } from '@/lib/ledger-check-core'
+import { prisma } from '@/lib/prisma'
 
 // ── GET /api/admin/ledger/check?from=&to= ─────────────────────────────────────
 // THE incoherence detector n°1 (rail A3 + A5). The reconciliation itself lives in
@@ -43,18 +42,11 @@ export async function GET(req: Request) {
       safeEqual(internalToken, internalExpected) // ADM7: constant-time
 
     if (!isInternal) {
-      const session = await getServerSession(authOptions)
-      if (!session?.user?.email) {
-        return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-      }
-      const operator = await prisma.operator.findUnique({
-        where:  { email: session.user.email },
-        select: { role: true },
-      })
+      // R94 — re-read by the STABLE session id (DB status + PRIMARY role, rule unchanged), never the
+      // mutable JWT e-mail: a revoked/suspended admin or a re-assigned e-mail is refused.
       // 🔒 SEC: ADMIN ONLY (see above).
-      if (!operator || operator.role !== 'admin') {
-        return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
-      }
+      const gate = await checkAdmin({ primaryOnly: true })
+      if (!gate.ok) return adminGateResponse(gate)
     }
 
     const { searchParams } = new URL(req.url)

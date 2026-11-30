@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { recordAdminAudit } from '@/lib/admin-audit'
 
 // ── P0-03 (vague 1) — ADMIN-only gate for the owner refund routes ─────────────────
@@ -23,10 +22,12 @@ export async function requireRefundAdmin(
   req: Request,
   audit: { route: string; targetType: string; targetId: string },
 ): Promise<RefundAdminGate> {
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { id?: string; email?: string; role?: string; roles?: string[] } | undefined
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same union rule
+  // as the JWT role/roles check it replaces). A revoked or suspended admin holding an old JWT is
+  // refused; a DB failure refuses (503) and never grants.
+  const gate = await checkAdmin()
 
-  if (!user?.id) {
+  if (!gate.ok && gate.status === 401) {
     await recordAdminAudit({
       actorId:    'anonymous',
       actorEmail: null,
@@ -39,17 +40,17 @@ export async function requireRefundAdmin(
     return { ok: false, res: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
   }
 
-  const isAdmin = user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin'))
-  if (!isAdmin) {
+  if (!gate.ok) {
     await recordAdminAudit({
-      actorId:    user.id,
-      actorEmail: user.email ?? null,
+      actorId:    gate.operatorId ?? 'unknown',
+      actorEmail: null,
       action:     'refund.denied',
       targetType: audit.targetType,
       targetId:   audit.targetId,
-      metadata:   { route: audit.route, reason: 'not_admin', role: user.role ?? null },
+      metadata:   { route: audit.route, reason: gate.status === 503 ? 'unavailable' : 'not_admin' },
       req,
     })
+    if (gate.status === 503) return { ok: false, res: adminGateResponse(gate) }
     return {
       ok: false,
       res: NextResponse.json(
@@ -59,5 +60,5 @@ export async function requireRefundAdmin(
     }
   }
 
-  return { ok: true, actorId: user.id, actorEmail: user.email ?? null }
+  return { ok: true, actorId: gate.admin.id, actorEmail: gate.admin.email }
 }

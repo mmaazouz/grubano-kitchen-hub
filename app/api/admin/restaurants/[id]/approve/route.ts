@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { sendPartnerStatusEmail } from '@/lib/transactional-emails'
 import { rateLimit } from '@/lib/rate-limit'
@@ -33,15 +32,11 @@ export async function POST(
   const limited = rateLimit(req, 'admin_restaurant_approve', { limitDefault: 20, windowDefault: 60 })
   if (limited) return limited
 
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { id?: string; email?: string | null; role?: string; roles?: string[] } | undefined
-  if (!user) {
-    return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  }
-  const isAdmin = user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin'))
-  if (!isAdmin) {
-    return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
-  }
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
+  const user = gate.admin
 
   try {
     const restaurant = await prisma.restaurant.findUnique({

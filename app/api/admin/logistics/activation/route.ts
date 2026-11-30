@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { isCourierActivationEnabled, ensureLogisticsOperator } from '@/lib/logistics-account'
 import { rateLimit } from '@/lib/rate-limit'
@@ -22,9 +21,6 @@ export const dynamic = 'force-dynamic'
 // login/role grant is impossible regardless. We do NOT flip the flag, do NOT bypass the
 // chokepoint. NO money (no payout/commission/Connect — that rail is HELD).
 
-function isAdmin(user: { role?: string; roles?: string[] } | undefined): boolean {
-  return !!user && (user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin')))
-}
 
 const bodySchema = z.object({ email: z.string().email() })
 
@@ -36,10 +32,11 @@ export async function POST(req: Request) {
   const limited = rateLimit(req, 'admin_logistics_activation', { limitDefault: 30, windowDefault: 60 })
   if (limited) return limited
 
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { id?: string; email?: string; role?: string; roles?: string[] } | undefined
-  if (!user)          return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  if (!isAdmin(user)) return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
+  const user = gate.admin
 
   // ⭐ MASTER GUARDRAIL: activation is impossible while the waitlist flag is OFF.
   if (!isCourierActivationEnabled()) {

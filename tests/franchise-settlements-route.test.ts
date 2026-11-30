@@ -41,7 +41,7 @@ beforeEach(() => {
   process.env.INTERNAL_CRON_TOKEN = 'secret'
   flagMock.mockReturnValue(true)
   sessionMock.mockResolvedValue(null)
-  db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+  db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'admin', name: 'N', email: 'u1@x.fr', status: 'active' })
   settleMock.mockResolvedValue({ status: 'settled', operatorId: 'op1', amountCents: 300, lineCount: 2, stripeTransferId: 'tr_1', settlementId: 'SID', resumed: false })
   runMock.mockResolvedValue({ processed: 1, settled: 1, skipped: 0, failed: 0, results: [] })
 })
@@ -68,8 +68,8 @@ describe('gate 2 — auth (cron token OR admin)', () => {
   })
 
   it('wrong token + non-admin session → 403, no settlement', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'u@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'restaurant' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'u@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'restaurant', name: 'N', email: 'u1@x.fr', status: 'active' })
     const res = await POST(req({ token: 'WRONG' }))
     expect(res.status).toBe(403)
     expect(settleMock).not.toHaveBeenCalled()
@@ -86,7 +86,7 @@ describe('gate 2 — auth (cron token OR admin)', () => {
   })
 
   it('admin session (no token) → single settlement for the given operatorId', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'admin@x' } })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'admin@x' } })
     const res = await POST(req({ body: { operatorId: 'op1' } }))
     expect(res.status).toBe(200)
     const body = await res.json()

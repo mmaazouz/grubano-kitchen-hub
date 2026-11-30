@@ -1,3 +1,4 @@
+import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
@@ -37,28 +38,69 @@ function readSessionOperatorId(session: unknown): string | null {
   return id
 }
 
-export async function resolveAdmin(): Promise<AdminOperator | null> {
+// R94 — detailed gate for routes that must keep their 401/403 contract or that historically
+// accepted ONLY the PRIMARY admin role (Operator.role === 'admin'). `primaryOnly` preserves that
+// narrower rule: switching such a route to the role SET would silently widen it to secondary
+// admins (OperatorRole rows). Default = role SET (same rule as resolveAdmin).
+//   401 unauthenticated — no session / no usable stable id
+//   403 forbidden       — unknown operator, id mismatch, non-active status, admin role absent
+//   503 unavailable     — session or DB lookup threw (fail-closed, never a grant)
+export type AdminGate =
+  | { ok: true; admin: AdminOperator }
+  | {
+      ok: false
+      status: 401 | 403 | 503
+      reason: 'unauthenticated' | 'forbidden' | 'unavailable'
+      // The (validated) session id that was refused — for audit trails only, never an authority.
+      operatorId: string | null
+    }
+
+export async function checkAdmin(opts: { primaryOnly?: boolean; primaryRoles?: readonly string[] } = {}): Promise<AdminGate> {
   let session: unknown
   try {
     session = await getServerSession(authOptions)
   } catch {
-    return null
+    return { ok: false, status: 503, reason: 'unavailable', operatorId: null }
   }
   const operatorId = readSessionOperatorId(session)
-  if (!operatorId) return null
+  if (!operatorId) return { ok: false, status: 401, reason: 'unauthenticated', operatorId: null }
 
-  const operator = await prisma.operator
-    .findUnique({
+  let operator: { id: string; role: string; name: string | null; email: string; status: string } | null
+  try {
+    operator = await prisma.operator.findUnique({
       where:  { id: operatorId },
       select: { id: true, role: true, name: true, email: true, status: true },
     })
-    .catch(() => null)
-  if (!operator || operator.id !== operatorId) return null
-  if (operator.status !== ADMIN_ALLOWED_STATUS) return null
+  } catch {
+    return { ok: false, status: 503, reason: 'unavailable', operatorId }
+  }
+  if (!operator || operator.id !== operatorId) return { ok: false, status: 403, reason: 'forbidden', operatorId }
+  if (operator.status !== ADMIN_ALLOWED_STATUS) return { ok: false, status: 403, reason: 'forbidden', operatorId }
 
-  const roles = await readOperatorRoles(operator.id, operator.role)
-  if (!roles.includes('admin')) return null
+  if (opts.primaryOnly) {
+    // `primaryRoles` only exists to PRESERVE a historical primary-role allow-list verbatim
+    // (e.g. creator-earnings/mature: admin | restaurant). Default = admin only.
+    const allowed = opts.primaryRoles ?? ['admin']
+    if (!allowed.includes(operator.role)) return { ok: false, status: 403, reason: 'forbidden', operatorId }
+  } else {
+    const roles = await readOperatorRoles(operator.id, operator.role)
+    if (!roles.includes('admin')) return { ok: false, status: 403, reason: 'forbidden', operatorId }
+  }
 
   // Identity comes from the DB row — never from the JWT — and `status` is not exposed.
-  return { id: operator.id, role: operator.role, name: operator.name, email: operator.email }
+  return { ok: true, admin: { id: operator.id, role: operator.role, name: operator.name, email: operator.email } }
+}
+
+export async function resolveAdmin(): Promise<AdminOperator | null> {
+  const gate = await checkAdmin()
+  return gate.ok ? gate.admin : null
+}
+
+// Uniform refusal body for a failed gate. Never says WHY beyond the HTTP class.
+export function adminGateResponse(gate: Extract<AdminGate, { ok: false }>, forbiddenMessage = 'Accès refusé'): NextResponse {
+  const error =
+    gate.status === 401 ? 'Non autorisé'
+    : gate.status === 503 ? 'Service momentanément indisponible'
+    : forbiddenMessage
+  return NextResponse.json({ error }, { status: gate.status })
 }

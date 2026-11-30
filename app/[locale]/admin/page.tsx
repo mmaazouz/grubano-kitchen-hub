@@ -1,9 +1,6 @@
 import { redirect } from 'next/navigation'
-import { getServerSession } from 'next-auth'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
-import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/prisma'
-import { readOperatorRoles } from '@/lib/operator-roles'
+import { checkAdmin } from '@/lib/admin-guard'
 import { buildAdminIdentity } from '@/lib/admin-identity'
 import { computeAdminOverview } from '@/lib/admin-overview'
 import { formatMoney } from '@/lib/format-money'
@@ -36,16 +33,12 @@ export default async function AdminOverviewPage(props: { params: { locale: strin
   setRequestLocale(locale)
   const t = await getTranslations('adminOverview')
 
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) redirect('/auth/magic')
-
-  const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true, name: true, email: true },
-  })
-  if (!operator) redirect('/eat')
-  const roles = await readOperatorRoles(operator.id, operator.role)
-  if (!roles.includes('admin')) redirect('/eat')
+  // R94 — admin re-read by the STABLE session id (status + role SET, same union rule as the
+  // readOperatorRoles check it replaces), never via the mutable JWT e-mail.
+  const gate = await checkAdmin()
+  if (!gate.ok && gate.status === 401) redirect('/auth/magic')
+  if (!gate.ok) redirect('/eat')
+  const operator = gate.admin
 
   const identity = buildAdminIdentity(operator)
   const flags = {

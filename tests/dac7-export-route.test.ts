@@ -10,6 +10,13 @@ const { sessionMock } = vi.hoisted(() => ({ sessionMock: vi.fn() }))
 vi.mock('next-auth', () => ({ getServerSession: sessionMock }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 
+// R94 — admin re-read from the DB by session id (JWT role/roles no longer trusted).
+const { db, caller } = vi.hoisted(() => ({
+  db: { operator: { findUnique: vi.fn() }, operatorRole: { findMany: vi.fn() } },
+  caller: { row: null as null | Record<string, unknown>, roles: [] as string[] },
+}))
+vi.mock('@/lib/prisma', () => ({ prisma: db }))
+
 const { aggregateMock } = vi.hoisted(() => ({ aggregateMock: vi.fn() }))
 vi.mock('@/lib/dac7', async (orig) => {
   const actual = await orig<typeof import('@/lib/dac7')>()
@@ -36,13 +43,17 @@ const REPORT = {
 
 const req = (qs = '') => new Request(`https://app.grubano.com/api/admin/dac7/export${qs}`)
 const call = (user: { role?: string; roles?: string[] } | null, qs = '') => {
-  sessionMock.mockResolvedValue(user ? { user: { email: 'u@x', ...user } } : null)
+  sessionMock.mockResolvedValue(user ? { user: { id: 'u1', email: 'u@x' } } : null)
+  caller.row   = user ? { id: 'u1', role: user.role ?? 'consumer', name: 'U', email: 'u@x', status: 'active' } : null
+  caller.roles = user?.roles ?? []
   return GET(req(qs))
 }
 const ADMIN = { role: 'admin' }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockImplementation(async () => caller.row)
+  db.operatorRole.findMany.mockImplementation(async () => caller.roles.map(role => ({ role })))
   aggregateMock.mockResolvedValue(REPORT)
 })
 

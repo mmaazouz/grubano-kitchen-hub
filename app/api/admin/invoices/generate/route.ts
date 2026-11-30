@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { monthBounds, issueInvoice } from '@/lib/invoice'
 import { isLegalInfoComplete } from '@/lib/legal-info'
 import { rateLimit } from '@/lib/rate-limit'
@@ -63,24 +62,17 @@ export async function POST(req: Request) {
     let actorId = CRON_ACTOR_ID
     let actorEmail: string | null = null
     if (!isInternal) {
-      const session = await getServerSession(authOptions)
-      if (!session?.user?.email) {
-        return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-      }
-      const operator = await prisma.operator.findUnique({
-        where:  { email: session.user.email },
-        select: { id: true, role: true },
-      })
+      // R94 — re-read by the STABLE session id (DB status + PRIMARY role, rule unchanged), never the
+      // mutable JWT e-mail: a revoked/suspended admin or a re-assigned e-mail is refused.
       // 🔒 SEC: ADMIN ONLY. Generating invoices aggregates PLATFORM-WIDE commission
       // financials (no per-tenant scoping) AND issues gapless legal invoice numbers
       // for every establishment — a non-admin 'restaurant' operator must never read
       // other tenants' money nor mutate their invoice ledger. Matches the admin-only
       // gate of the sibling money endpoints.
-      if (!operator || operator.role !== 'admin') {
-        return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
-      }
-      actorId = operator.id
-      actorEmail = session.user.email
+      const gate = await checkAdmin({ primaryOnly: true })
+      if (!gate.ok) return adminGateResponse(gate)
+      actorId = gate.admin.id
+      actorEmail = gate.admin.email
     }
 
     const parsed = bodySchema.safeParse(await req.json().catch(() => ({})))

@@ -54,8 +54,9 @@ beforeEach(() => {
   flagMock.mockReturnValue(true)
   guardMock.mockResolvedValue({ ok: true })
   preflightMock.mockResolvedValue({ ok: true })
-  sessionMock.mockResolvedValue({ user: { email: 'a@b.c' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'admin' })
+  // R94 — admin re-read from the DB by session id (primary role), not from the JWT.
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'a@b.c' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'admin', name: 'A', email: 'a@b.c', status: 'active' })
   db.order.findUnique.mockResolvedValue({ id: 'o1', stripePaymentIntentId: 'pi_1', restaurantId: 'r1', consumerId: 'c1', paymentStatus: 'paid' })
   db.restaurant.findUnique.mockResolvedValue({ id: 'r1', name: 'R' })
   execMock.mockResolvedValue({ ok: true, refundId: 're_1', amountCents: 500 })

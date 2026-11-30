@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { aggregateDac7Year, toDac7Csv } from '@/lib/dac7'
 
 export const runtime = 'nodejs'
@@ -12,11 +11,10 @@ export const dynamic = 'force-dynamic'
 // reachable by a partner or a client (no IDOR). Session admin only (401/403). READ-ONLY
 // (aggregates the ledger; moves/recomputes no money). NOT the official DGFiP XML.
 export async function GET(req: Request) {
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { role?: string; roles?: string[] } | undefined
-  if (!user) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  const isAdmin = user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin'))
-  if (!isAdmin) return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
 
   const url = new URL(req.url)
   const yearParam = Number.parseInt(url.searchParams.get('year') ?? '', 10)

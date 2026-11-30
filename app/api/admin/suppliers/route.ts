@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { isSupplierEnabled } from '@/lib/supplier-account'
 
@@ -18,9 +17,6 @@ export const dynamic = 'force-dynamic'
 // READS profiles → 100% off the money path: it imports NO payment/Connect/payout
 // lib and selects NO Stripe/Connect/payout field (payouts stay hard-gated by KYB).
 
-function isAdmin(user: { role?: string; roles?: string[] } | undefined): boolean {
-  return !!user && (user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin')))
-}
 
 const VALID_STATUS = ['pending', 'active', 'suspended', 'rejected'] as const
 
@@ -29,10 +25,10 @@ export async function GET(req: Request) {
   // ligne — AVANT toute lecture de secret, session, body ou écriture (patron PRESTATAIRE_ENABLED).
   if (!isSupplierEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { role?: string; roles?: string[] } | undefined
-  if (!user)          return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  if (!isAdmin(user)) return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
 
   const statusParam = new URL(req.url).searchParams.get('status')
   const where = statusParam && (VALID_STATUS as readonly string[]).includes(statusParam)

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { ensurePrestataireOperator, isPrestataireEnabled } from '@/lib/prestataire-account'
 import { propagateVerifiedCompanyIdentity } from '@/lib/identity-propagation'
@@ -20,12 +19,10 @@ export async function POST(req: Request) {
   if (!isPrestataireEnabled()) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { role?: string; roles?: string[] } | undefined
-  const isAdmin = user?.role === 'admin' || (Array.isArray(user?.roles) && user!.roles!.includes('admin'))
-  if (!isAdmin) {
-    return NextResponse.json({ error: 'Non autorisé' }, { status: 403 })
-  }
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
 
   try {
     const parsed = bodySchema.safeParse(await req.json().catch(() => null))

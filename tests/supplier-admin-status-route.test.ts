@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 // elsewhere). Business status only — never touches money.
 
 const { db, ensureOp, session } = vi.hoisted(() => ({
-  db: { supplierProfile: { findUnique: vi.fn(), update: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, operatorRole: { findMany: vi.fn() }, supplierProfile: { findUnique: vi.fn(), update: vi.fn() } },
   ensureOp: vi.fn(),
   session: vi.fn(),
 }))
@@ -17,6 +17,15 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('next-auth', () => ({ getServerSession: session }))
 
 import { POST } from '@/app/api/supplier/admin/status/route'
+
+// R94 — admin re-read from the DB by session id (JWT role/roles claims no longer trusted).
+// `caller` models the DB state of the signed-in operator (primary role + OperatorRole rows).
+const caller: { row: Record<string, unknown> | null; roles: string[] } = { row: null, roles: [] }
+function asUser(sess: { mockResolvedValue: (v: unknown) => unknown }, user: { role?: string; roles?: string[] } | null) {
+  sess.mockResolvedValue(user ? { user: { id: 'u1', email: 'jwt@x.fr' } } : null)
+  caller.row   = user ? { id: 'u1', role: user.role ?? 'consumer', name: 'U', email: 'u@x.fr', status: 'active' } : null
+  caller.roles = user?.roles ?? []
+}
 
 // P0-06 — rôle(s) ouvert(s) pour ces tests : la surface est désormais derrière un
 // flag de rôle (404 OFF — prouvé par tests/role-locks.test.ts) ; ici on teste la
@@ -33,19 +42,21 @@ const PROFILE = { id: 'sp1', status: 'pending', email: 'm@x.fr', companyName: 'C
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockImplementation(async () => caller.row)
+  db.operatorRole.findMany.mockImplementation(async () => caller.roles.map(role => ({ role })))
   db.supplierProfile.update.mockResolvedValue({})
   ensureOp.mockResolvedValue({ ok: true })
 })
 
 it('non-admin → 403, no write', async () => {
-  session.mockResolvedValue({ user: { role: 'restaurant' } })
+  asUser(session, { role: 'restaurant' })
   const res = await post({ email: 'm@x.fr', status: 'suspended' })
   expect(res.status).toBe(403)
   expect(db.supplierProfile.update).not.toHaveBeenCalled()
 })
 
 describe('admin transitions', () => {
-  beforeEach(() => { session.mockResolvedValue({ user: { role: 'admin' } }) })
+  beforeEach(() => { asUser(session, { role: 'admin' }) })
 
   it('suspend → status suspended, NO login bridge', async () => {
     db.supplierProfile.findUnique.mockResolvedValue({ ...PROFILE, status: 'active' })

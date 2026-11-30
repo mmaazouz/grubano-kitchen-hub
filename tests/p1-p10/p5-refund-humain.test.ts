@@ -34,6 +34,7 @@ const { db } = vi.hoisted(() => ({
   db: {
     order:      { findUnique: vi.fn(), update: vi.fn() },
     operator:   { findUnique: vi.fn() },
+    operatorRole: { findMany: vi.fn() },
     restaurant: { findUnique: vi.fn() },
     // PHASE 2 (D-A): the route now drives the REAL royalty-aware engine (lib/refund), which
     // records a Refund row and reads the franchise royalty / dispute aggregates.
@@ -84,13 +85,25 @@ const call = (body?: Record<string, unknown>) =>
 beforeEach(() => {
   vi.clearAllMocks()
   // P0-03: the rail is characterized under the ADMIN session Q3 requires.
-  sessionMock.mockResolvedValue({ user: { id: 'adm1', email: 'admin@grubano.com', role: 'admin', roles: ['admin'] } })
+  sessionMock.mockResolvedValue({ user: { id: 'adm1', email: 'admin@grubano.com' } })
   auditMock.mockResolvedValue(undefined)
   db.order.findUnique.mockResolvedValue({
     id: 'o1', restaurantId: 'rest1', consumerId: 'cust1',
     paymentStatus: 'paid', stripePaymentIntentId: 'pi_p5',
   })
-  db.operator.findUnique.mockResolvedValue({ email: 'client@example.com', name: 'Client' })
+  // R94 — the admin gate re-reads the operator from the DB by SESSION ID (JWT role/roles never trusted);
+  // any other id is the route's customer-email lookup.
+  const GATE_ROWS: Record<string, { role: string; email: string; roles: string[] }> = {
+    adm1: { role: 'admin',      email: 'admin@grubano.com', roles: [] },
+    adm2: { role: 'restaurant', email: 'a2@grubano.com',    roles: ['admin'] },   // secondary admin (OperatorRole)
+    op1:  { role: 'restaurant', email: 'resto@x.com',       roles: [] },
+  }
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+    where?.id && GATE_ROWS[where.id]
+      ? { id: where.id, role: GATE_ROWS[where.id].role, name: 'N', email: GATE_ROWS[where.id].email, status: 'active' }
+      : { email: 'client@example.com', name: 'Client' })
+  db.operatorRole.findMany.mockImplementation(async ({ where }: { where: { operatorId: string } }) =>
+    (GATE_ROWS[where.operatorId]?.roles ?? []).map(role => ({ role })))
   db.restaurant.findUnique.mockResolvedValue({ name: 'Resto P5' })
   // Platform-flow charge (no transfer_data) → plain refund, routed: false.
   stripe.paymentIntents.retrieve.mockResolvedValue({
@@ -145,7 +158,7 @@ describe('P5 — Rail POST /api/orders/[id]/refund : rail ADMIN (P0-03) + kill-s
     // T-48: the flag alone no longer authorizes anything — a refund window is an EXPIRING
     // lease the application re-checks itself. 'ON' therefore means flag + a valid deadline.
     vi.stubEnv('REFUNDS_WINDOW_UNTIL', new Date(Date.now() + 10 * 60 * 1000).toISOString()) // le flag ouvert isole la garde de RÔLE
-    sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'resto@x.com', role: 'restaurant', roles: ['restaurant'] } })
+    sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'resto@x.com' } })
     const res = await call()
     expect(res.status).toBe(403)
     expect(stripe.refunds.create).not.toHaveBeenCalled()

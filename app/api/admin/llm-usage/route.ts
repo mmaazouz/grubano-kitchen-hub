@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { getUsageOverview } from '@/lib/llm'
 
 export const dynamic = 'force-dynamic'
@@ -10,12 +9,10 @@ export const dynamic = 'force-dynamic'
 // cost for the current day + month, the configured quota, and remaining budget
 // (busiest partners first). Visibility for cost governance; gates nothing.
 export async function GET() {
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { role?: string; roles?: string[] } | undefined
-  const isAdmin = user?.role === 'admin' || (Array.isArray(user?.roles) && user!.roles!.includes('admin'))
-  if (!isAdmin) {
-    return NextResponse.json({ error: 'Non autorisé' }, { status: 403 })
-  }
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
 
   try {
     const overview = await getUsageOverview()

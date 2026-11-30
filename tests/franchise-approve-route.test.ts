@@ -19,8 +19,16 @@ const { sessionMock } = vi.hoisted(() => ({ sessionMock: vi.fn() }))
 vi.mock('next-auth', () => ({ getServerSession: sessionMock }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 
-const { addRoleMock } = vi.hoisted(() => ({ addRoleMock: vi.fn() }))
-vi.mock('@/lib/operator-roles', () => ({ addRoleToOperator: addRoleMock }))
+// R94 — the admin gate re-reads the caller from the DB (by session id) and its role SET via
+// readOperatorRoles; the JWT role/roles claims are no longer trusted. `caller` models that DB state.
+const { addRoleMock, caller } = vi.hoisted(() => ({
+  addRoleMock: vi.fn(),
+  caller: { row: null as null | Record<string, unknown>, roles: [] as string[] },
+}))
+vi.mock('@/lib/operator-roles', () => ({
+  addRoleToOperator: addRoleMock,
+  readOperatorRoles: vi.fn(async (_id: string, role: string) => Array.from(new Set([role, ...caller.roles]))),
+}))
 
 const { setIdentityMock } = vi.hoisted(() => ({ setIdentityMock: vi.fn() }))
 vi.mock('@/lib/operator-identity', () => ({ setVerifiedCompanyIdentity: setIdentityMock }))
@@ -34,12 +42,20 @@ beforeEach(() => { process.env.FRANCHISE_ENABLED = 'true' })
 afterEach(() => { delete process.env.FRANCHISE_ENABLED })
 
 function post(body: Record<string, unknown>, user: { role?: string; roles?: string[] } | null) {
-  sessionMock.mockResolvedValue(user ? { user } : null)
+  sessionMock.mockResolvedValue(user ? { user: { id: 'caller1', email: 'caller@x.fr' } } : null)
+  caller.row   = user ? { id: 'caller1', role: user.role ?? 'consumer', name: 'Caller', email: 'caller@x.fr', status: 'active' } : null
+  caller.roles = user?.roles ?? []
   return POST(new Request('https://app.grubano.com/api/franchise/approve', {
     method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
   }))
 }
 const ADMIN = { role: 'admin' }
+
+// Route-level Operator lookup (by e-mail) result ; the admin gate lookup (by id) answers from `caller`.
+function routeOperator(value: unknown) {
+  db.operator.findUnique.mockImplementation(async (a: { where: { id?: string } }) =>
+    a.where?.id ? caller.row : value)
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -55,7 +71,7 @@ describe('POST /api/franchise/approve', () => {
     db.franchiseApplication.findUnique.mockResolvedValue({
       id: 'app1', email: 'Fr@X.com', name: 'Resto Co', siret: '123 456 789 00011', status: 'pending',
     })
-    db.operator.findUnique.mockResolvedValue(null) // fresh email
+    routeOperator(null) // fresh email
 
     const res = await post({ applicationId: 'app1' }, ADMIN)
     expect(res.status).toBe(200)
@@ -94,7 +110,7 @@ describe('POST /api/franchise/approve', () => {
     db.franchiseApplication.findUnique.mockResolvedValue({
       id: 'app1', email: 'fr@x.com', name: 'Resto Co', siret: null, status: 'approved',
     })
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'franchise', status: 'active' })
+    routeOperator({ id: 'op1', role: 'franchise', status: 'active' })
 
     const res = await post({ applicationId: 'app1' }, ADMIN)
     expect(res.status).toBe(200)
@@ -109,7 +125,7 @@ describe('POST /api/franchise/approve', () => {
     db.franchiseApplication.findUnique.mockResolvedValue({
       id: 'app1', email: 'fr@x.com', name: 'Resto Co', siret: null, status: 'pending',
     })
-    db.operator.findUnique.mockResolvedValue({ id: 'op2', role: 'restaurant', status: 'active' })
+    routeOperator({ id: 'op2', role: 'restaurant', status: 'active' })
     addRoleMock.mockResolvedValue(false) // OperatorRole upsert failed → role NOT in the SET
 
     const res = await post({ applicationId: 'app1' }, ADMIN)
@@ -122,11 +138,12 @@ describe('POST /api/franchise/approve', () => {
     db.franchiseApplication.findUnique.mockResolvedValue({
       id: 'app1', email: 'MixedCase@X.COM', name: 'Resto Co', siret: null, status: 'pending',
     })
-    db.operator.findUnique.mockResolvedValue(null)
+    routeOperator(null)
 
     const res = await post({ applicationId: 'app1' }, ADMIN)
     expect(res.status).toBe(200)
-    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ email: 'mixedcase@x.com' })
+    const lookups = db.operator.findUnique.mock.calls.map((c: unknown[]) => (c[0] as { where: Record<string, unknown> }).where)
+    expect(lookups.filter((w: Record<string, unknown>) => 'email' in w)).toEqual([{ email: 'mixedcase@x.com' }])
     expect(db.operator.create.mock.calls[0][0].data.email).toBe('mixedcase@x.com')
   })
 })

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { rateLimit } from '@/lib/rate-limit'
 import { recordAdminAudit } from '@/lib/admin-audit'
@@ -36,11 +35,11 @@ export async function POST(req: Request) {
   const limited = rateLimit(req, 'admin_loyalty_waiver', { limitDefault: 30, windowDefault: 60 })
   if (limited) return limited
 
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { id?: string; role?: string; roles?: string[] } | undefined
-  if (!user) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  const isAdmin = user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin'))
-  if (!isAdmin || !user.id) return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
+  const user = gate.admin
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => ({})))
   if (!parsed.success) return NextResponse.json({ error: 'Requête invalide.' }, { status: 400 })
@@ -90,7 +89,7 @@ export async function POST(req: Request) {
   if (!alreadyApplied) {
     await recordAdminAudit({
       actorId:    user.id,
-      actorEmail: session?.user?.email ?? null,
+      actorEmail: user.email,
       action:     'loyalty.waiver',
       targetType: 'loyalty_customer',
       targetId:   lc.id,

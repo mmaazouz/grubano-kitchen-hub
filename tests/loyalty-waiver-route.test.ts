@@ -37,6 +37,16 @@ const { db, store } = vi.hoisted(() => {
   }
   return { db, store }
 })
+// R94 — admin re-read from the DB by session id (JWT role/roles no longer trusted).
+const ROWS: Record<string, { role: string; email: string }> = {
+  u1:   { role: 'restaurant', email: 'u1@x.fr' },
+  adm1: { role: 'admin', email: 'a@grubano.com' },
+}
+Object.assign(db, {
+  operator: { findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+    ROWS[where.id] ? { id: where.id, name: 'N', status: 'active', ...ROWS[where.id] } : null) },
+  operatorRole: { findMany: vi.fn(async () => []) },
+})
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
 
 import { POST } from '@/app/api/admin/loyalty/waiver/route'
@@ -53,7 +63,7 @@ beforeEach(() => {
 
 describe('waiver — security', () => {
   it('non-admin session → 403, no mutation', async () => {
-    sessionMock.mockResolvedValue({ user: { id: 'u1', role: 'restaurant' } })
+    sessionMock.mockResolvedValue({ user: { id: 'u1' } })
     const res = await post({ customerId: 'lc1', amountPoints: 5, reason: 'x', idempotencyKey: 'w1' })
     expect(res.status).toBe(403)
     expect(db.loyaltyTransaction.create).not.toHaveBeenCalled()
@@ -65,7 +75,7 @@ describe('waiver — security', () => {
 })
 
 describe('waiver — O. admin goodwill waiver', () => {
-  beforeEach(() => sessionMock.mockResolvedValue({ user: { id: 'adm1', role: 'admin', email: 'a@grubano.com' } }))
+  beforeEach(() => sessionMock.mockResolvedValue({ user: { id: 'adm1', email: 'stale-jwt@x.fr' } }))
 
   it('forgives min(amount, offset) and audits it', async () => {
     const res = await post({ customerId: 'lc1', amountPoints: 8, reason: 'geste commercial', idempotencyKey: 'w1' })
@@ -73,7 +83,7 @@ describe('waiver — O. admin goodwill waiver', () => {
     expect(res.status).toBe(200)
     expect(j.waivedPoints).toBe(8)
     expect(j.remainingOffsetPoints).toBe(12)
-    expect(auditMock).toHaveBeenCalledWith(expect.objectContaining({ action: 'loyalty.waiver', targetId: 'lc1' }))
+    expect(auditMock).toHaveBeenCalledWith(expect.objectContaining({ action: 'loyalty.waiver', targetId: 'lc1', actorId: 'adm1', actorEmail: 'a@grubano.com' }))
   })
 
   it('clamps to the current offset (never negative)', async () => {
@@ -85,7 +95,7 @@ describe('waiver — O. admin goodwill waiver', () => {
 })
 
 describe('waiver — P. retry/replay is idempotent', () => {
-  beforeEach(() => sessionMock.mockResolvedValue({ user: { id: 'adm1', role: 'admin', email: 'a@grubano.com' } }))
+  beforeEach(() => sessionMock.mockResolvedValue({ user: { id: 'adm1', email: 'stale-jwt@x.fr' } }))
 
   it('same idempotencyKey twice forgives once', async () => {
     const first = await (await post({ customerId: 'lc1', amountPoints: 8, reason: 'r', idempotencyKey: 'wX' })).json()

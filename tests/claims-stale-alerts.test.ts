@@ -26,10 +26,14 @@ vi.mock('@/lib/prisma', () => ({ prisma: db }))
 const { sessionMock } = vi.hoisted(() => ({ sessionMock: vi.fn() }))
 vi.mock('next-auth', () => ({ getServerSession: sessionMock }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-// T-49 round 13: GET /api/admin/claims authorises through resolveAdmin (role set re-read). The stale-alerts
-// route does not import it, so this mock only concerns the admin-list test below.
+// T-49 round 13: GET /api/admin/claims authorises through resolveAdmin (role set re-read) — mocked below for the
+// admin-list test. R94: the stale-alerts route now authorises through the REAL checkAdmin / adminGateResponse
+// (session id -> DB re-read), so only resolveAdmin is overridden and the rest of the module stays real.
 const { adminMock } = vi.hoisted(() => ({ adminMock: vi.fn() }))
-vi.mock('@/lib/admin-guard', () => ({ resolveAdmin: adminMock }))
+vi.mock('@/lib/admin-guard', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/admin-guard')>()
+  return { ...real, resolveAdmin: adminMock }
+})
 
 const { alertMock } = vi.hoisted(() => ({ alertMock: vi.fn() }))
 vi.mock('@/lib/admin-alerts', () => ({ sendAdminStaleClaimAlert: alertMock }))
@@ -105,12 +109,12 @@ describe('GET /api/admin/claims/stale-alerts — auth (calque reconcile-ghost-or
     expect((await staleCall({ 'x-internal-token': '' })).status).toBe(401)
     expect(alertMock).not.toHaveBeenCalled()
 
-    sessionMock.mockResolvedValue({ user: { email: 'resto@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'restaurant' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'resto@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'restaurant', name: 'N', email: 'u1@x.fr', status: 'active' })
     expect((await staleCall()).status).toBe(403)
 
-    sessionMock.mockResolvedValue({ user: { email: 'admin@grubano.com' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'admin@grubano.com' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'admin', name: 'N', email: 'u1@x.fr', status: 'active' })
     expect((await staleCall()).status).toBe(200)
   })
 

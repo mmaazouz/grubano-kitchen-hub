@@ -76,8 +76,8 @@ describe('flag + auth gates', () => {
     expect((await run()).status).toBe(401)
   })
   it('non-admin session → 403', async () => {
-    session.mockResolvedValue({ user: { email: 'x@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'restaurant' })
+    session.mockResolvedValue({ user: { id: 'u1', email: 'x@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'restaurant', name: 'N', email: 'u1@x.fr', status: 'active' })
     expect((await run()).status).toBe(403)
   })
 })

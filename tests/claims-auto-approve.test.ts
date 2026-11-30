@@ -58,8 +58,8 @@ describe('POST /api/admin/claims/auto-approve', () => {
 
   it('(P0-25) idem pour une session admin : flag OFF → 403, aucun sweep', async () => {
     autoFlag.mockReturnValue(false)
-    sessionMock.mockResolvedValue({ user: { email: 'admin@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'admin@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'admin', name: 'N', email: 'u1@x.fr', status: 'active' })
     expect((await post()).status).toBe(403)
     expect(runMock).not.toHaveBeenCalled()
   })
@@ -71,8 +71,8 @@ describe('POST /api/admin/claims/auto-approve', () => {
   })
 
   it('wrong token + non-admin session → 403', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'resto@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'restaurant' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'resto@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'restaurant', name: 'N', email: 'u1@x.fr', status: 'active' })
     expect((await post({ token: 'nope' })).status).toBe(403)
     expect(runMock).not.toHaveBeenCalled()
   })
@@ -86,8 +86,8 @@ describe('POST /api/admin/claims/auto-approve', () => {
   })
 
   it('admin session → runs', async () => {
-    sessionMock.mockResolvedValue({ user: { email: 'admin@x' } })
-    db.operator.findUnique.mockResolvedValue({ role: 'admin' })
+    sessionMock.mockResolvedValue({ user: { id: 'u1', email: 'admin@x' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'u1', role: 'admin', name: 'N', email: 'u1@x.fr', status: 'active' })
     expect((await post()).status).toBe(200)
     expect(runMock).toHaveBeenCalledTimes(1)
   })

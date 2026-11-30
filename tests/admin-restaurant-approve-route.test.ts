@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 const { db } = vi.hoisted(() => ({
   db: {
     restaurant: { findUnique: vi.fn(), update: vi.fn() },
+    operator: { findUnique: vi.fn() }, operatorRole: { findMany: vi.fn() },
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -20,8 +21,17 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 
 import { POST } from '@/app/api/admin/restaurants/[id]/approve/route'
 
+// R94 — admin re-read from the DB by session id (JWT role/roles claims no longer trusted).
+// `caller` models the DB state of the signed-in operator (primary role + OperatorRole rows).
+const caller: { row: Record<string, unknown> | null; roles: string[] } = { row: null, roles: [] }
+function asUser(sess: { mockResolvedValue: (v: unknown) => unknown }, user: { role?: string; roles?: string[] } | null) {
+  sess.mockResolvedValue(user ? { user: { id: 'u1', email: 'jwt@x.fr' } } : null)
+  caller.row   = user ? { id: 'u1', role: user.role ?? 'consumer', name: 'U', email: 'u@x.fr', status: 'active' } : null
+  caller.roles = user?.roles ?? []
+}
+
 function approve(id: string, user: { role?: string; roles?: string[] } | null) {
-  sessionMock.mockResolvedValue(user ? { user: { email: 'u@x', ...user } } : null)
+  asUser(sessionMock, user)
   return POST(
     new Request(`https://app.grubano.com/api/admin/restaurants/${id}/approve`, { method: 'POST' }),
     { params: { id } },
@@ -31,6 +41,8 @@ const ADMIN = { role: 'admin' }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockImplementation(async () => caller.row)
+  db.operatorRole.findMany.mockImplementation(async () => caller.roles.map(role => ({ role })))
   db.restaurant.update.mockResolvedValue({ id: 'r1', name: 'Resto', isActive: true })
 })
 

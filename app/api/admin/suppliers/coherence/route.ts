@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin, adminGateResponse } from '@/lib/admin-guard'
 import { prisma } from '@/lib/prisma'
 import { rateLimit } from '@/lib/rate-limit'
 import { recordAdminAudit } from '@/lib/admin-audit'
@@ -21,9 +20,6 @@ export const dynamic = 'force-dynamic'
 // the visibility flag — it never touches status / auth / Operator / payouts (payouts stay
 // hard-gated by Stripe Connect KYB; login + catalogue mutation stay on `status`).
 
-function isAdmin(user: { role?: string; roles?: string[] } | undefined): boolean {
-  return !!user && (user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('admin')))
-}
 
 const bodySchema = z.object({ email: z.string().email() })
 
@@ -35,10 +31,11 @@ export async function POST(req: Request) {
   const limited = rateLimit(req, 'admin_supplier_coherence', { limitDefault: 30, windowDefault: 60 })
   if (limited) return limited
 
-  const session = await getServerSession(authOptions)
-  const user = session?.user as { id?: string; email?: string | null; role?: string; roles?: string[] } | undefined
-  if (!user)          return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-  if (!isAdmin(user)) return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
+  // R94 — admin re-read from the DB by the STABLE session id (status + role SET, same rule as
+  // the JWT role/roles check it replaces), never from the JWT claims fixed at sign-in.
+  const gate = await checkAdmin()
+  if (!gate.ok) return adminGateResponse(gate)
+  const user = gate.admin
 
   try {
     const parsed = bodySchema.safeParse(await req.json().catch(() => null))
