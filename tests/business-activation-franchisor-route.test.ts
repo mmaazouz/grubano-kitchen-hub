@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // franchising — NO royalty amount, no write, no rail). The restaurant path (no ?role) and the
 // affiliate/creator/supplier/prestataire branches stay unchanged. The REAL engine is used.
 
-const { db, session, roles, affAccount } = vi.hoisted(() => ({
+const { db, session, affAccount } = vi.hoisted(() => ({
   db: {
     operator:           { findUnique: vi.fn() },
     creator:            { findUnique: vi.fn() },
@@ -19,13 +19,11 @@ const { db, session, roles, affAccount } = vi.hoisted(() => ({
     menuItem:           { count: vi.fn() },
   },
   session: vi.fn(),
-  roles: { readOperatorRoles: vi.fn() },
   affAccount: { isAffiliateEnabled: vi.fn(), getAffiliateByOperator: vi.fn() },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
 vi.mock('next-auth', () => ({ getServerSession: session }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/operator-roles', () => roles)
 vi.mock('@/lib/affiliate-account', () => affAccount)
 
 import { GET } from '@/app/api/business/activation/route'
@@ -34,14 +32,13 @@ const get = (qs = '') => GET(new Request(`http://x/api/business/activation${qs}`
 
 beforeEach(() => {
   vi.clearAllMocks()
-  session.mockResolvedValue({ user: { email: 'f@x.fr' } })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'stale-f@x.fr' } })
   // fresh franchisor: kyb not verified, no franchise payout. The single operator mock serves both
-  // the GET prelude select (id/role/status) and franchisorActivation's select (kyb/payout).
+  // the GET prelude select (id/email/role/status/roles) and franchisorActivation's select (kyb/payout).
   db.operator.findUnique.mockResolvedValue({
-    id: 'op1', role: 'franchise', status: 'active', emailVerifiedAt: new Date(),
-    kybStatus: null, franchisePayoutStatus: 'none',
+    id: 'op1', email: 'f@x.fr', role: 'franchise', status: 'active', emailVerifiedAt: new Date(),
+    operatorRoles: [], kybStatus: null, franchisePayoutStatus: 'none',
   })
-  roles.readOperatorRoles.mockResolvedValue(['franchise'])
   db.brand.count.mockResolvedValue(0)         // no brand opened to franchising yet
   affAccount.isAffiliateEnabled.mockReturnValue(true)
   affAccount.getAffiliateByOperator.mockResolvedValue(null)
@@ -70,8 +67,8 @@ describe('?role=franchisor — owner-scoped franchisor checklist', () => {
 
   it('kyb verified + a franchisable brand + franchise payout active → journey complete', async () => {
     db.operator.findUnique.mockResolvedValue({
-      id: 'op1', role: 'franchise', status: 'active', emailVerifiedAt: new Date(),
-      kybStatus: 'verified', franchisePayoutStatus: 'active',
+      id: 'op1', email: 'f@x.fr', role: 'franchise', status: 'active', emailVerifiedAt: new Date(),
+      operatorRoles: [], kybStatus: 'verified', franchisePayoutStatus: 'active',
     })
     db.brand.count.mockResolvedValue(2)
     const body = await (await get('?role=franchisor')).json()
@@ -80,12 +77,23 @@ describe('?role=franchisor — owner-scoped franchisor checklist', () => {
   })
 
   it('operator does NOT hold the franchise role → empty, non-discovery checklist (no cross-role leak, no brand read)', async () => {
-    roles.readOperatorRoles.mockResolvedValue(['restaurant'])
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active', emailVerifiedAt: new Date() })
+    db.operator.findUnique.mockResolvedValue({
+      id: 'op1', email: 'f@x.fr', role: 'restaurant', status: 'active', emailVerifiedAt: new Date(), operatorRoles: [],
+    })
     const body = await (await get('?role=franchisor')).json()
     expect(body.checklist.steps).toEqual([])
     expect(body.checklist.isDiscovery).toBe(false)
     expect(db.brand.count).not.toHaveBeenCalled()   // no franchise read for a non-franchisor
+  })
+
+  it('franchise role held only via an OperatorRole row → franchisor checklist served', async () => {
+    db.operator.findUnique.mockResolvedValue({
+      id: 'op1', email: 'f@x.fr', role: 'restaurant', status: 'active', emailVerifiedAt: new Date(),
+      operatorRoles: [{ role: 'franchise' }], kybStatus: null, franchisePayoutStatus: 'none',
+    })
+    const body = await (await get('?role=franchisor')).json()
+    expect(body.checklist.steps.map((s: { id: string }) => s.id)).toEqual(['account', 'franchisorCompany', 'franchisorFranchise', 'franchisorPayout'])
+    expect(db.brand.count.mock.calls[0][0].where).toEqual({ operatorId: 'op1', openToFranchise: true })
   })
 
   it('no session → 401 (no franchisor read)', async () => {
@@ -93,12 +101,31 @@ describe('?role=franchisor — owner-scoped franchisor checklist', () => {
     expect((await get('?role=franchisor')).status).toBe(401)
     expect(db.brand.count).not.toHaveBeenCalled()
   })
+
+  it('email-only session (no id) → 401, no DB read', async () => {
+    session.mockResolvedValue({ user: { email: 'f@x.fr' } })
+    expect((await get('?role=franchisor')).status).toBe(401)
+    expect(db.operator.findUnique).not.toHaveBeenCalled()
+    expect(db.brand.count).not.toHaveBeenCalled()
+  })
+
+  it('resolves by session id only; suspended → 401; stale email never queried', async () => {
+    await get('?role=franchisor')
+    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ id: 'op1' })
+    db.operator.findUnique.mockResolvedValue({
+      id: 'op1', email: 'f@x.fr', role: 'franchise', status: 'suspended', emailVerifiedAt: new Date(), operatorRoles: [],
+    })
+    db.brand.count.mockClear()
+    expect((await get('?role=franchisor')).status).toBe(401)
+    expect(db.brand.count).not.toHaveBeenCalled()
+  })
 })
 
 describe('existing branches unchanged by the franchisor addition', () => {
   it('no ?role → RESTAURANT path (franchisor helper not consulted)', async () => {
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active', emailVerifiedAt: new Date() })
-    roles.readOperatorRoles.mockResolvedValue(['restaurant'])
+    db.operator.findUnique.mockResolvedValue({
+      id: 'op1', email: 'f@x.fr', role: 'restaurant', status: 'active', emailVerifiedAt: new Date(), operatorRoles: [],
+    })
     const body = await (await get()).json()
     expect(body.role).toBe('restaurant')
     expect(body.checklist.steps.map((s: { id: string }) => s.id)).toEqual(['account', 'establishment', 'menu', 'publish', 'payments', 'payouts'])
@@ -106,8 +133,9 @@ describe('existing branches unchanged by the franchisor addition', () => {
   })
 
   it('?role=prestataire → PRESTATAIRE branch (franchisor helper not consulted)', async () => {
-    roles.readOperatorRoles.mockResolvedValue(['prestataire'])
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'prestataire', status: 'active', emailVerifiedAt: new Date() })
+    db.operator.findUnique.mockResolvedValue({
+      id: 'op1', email: 'f@x.fr', role: 'prestataire', status: 'active', emailVerifiedAt: new Date(), operatorRoles: [],
+    })
     db.prestataireProfile.findUnique.mockResolvedValue({ id: 'pp1', serviceCategories: [], verificationStatus: null, payoutStatus: 'none' })
     const body = await (await get('?role=prestataire')).json()
     expect(body.role).toBe('prestataire')

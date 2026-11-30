@@ -23,16 +23,23 @@ export const dynamic = 'force-dynamic'
 export async function GET() {
   try {
     const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
+    // Stable session subject only (session.user.id); the JWT email can be stale and
+    // reassigned to another account. Role/status are re-read from the DB. Fail closed.
+    const sessionId = (session?.user as { id?: string } | undefined)?.id
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
       return NextResponse.json({ ok: false, error: 'Non autorisé' }, { status: 401 })
     }
 
     const operator = await prisma.operator.findUnique({
-      where:  { email: session.user.email },
+      where:  { id: sessionId },
       select: { id: true, role: true, status: true },
     })
     if (!operator) {
       return NextResponse.json({ ok: false, error: 'Utilisateur introuvable' }, { status: 401 })
+    }
+    // Same states as login / callerOperator: pending_review keeps onboarding access.
+    if (!['active', 'pending_review'].includes(operator.status)) {
+      return NextResponse.json({ ok: false, error: 'Non autorisé' }, { status: 401 })
     }
 
     // Existing brand (first one) + whether a restaurant row exists.

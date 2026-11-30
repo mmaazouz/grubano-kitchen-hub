@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
 import { authOptions } from '@/lib/auth'
-import { readOperatorRoles } from '@/lib/operator-roles'
 import { isAffiliateEnabled, getAffiliateByOperator } from '@/lib/affiliate-account'
 import {
   buildActivationChecklist,
@@ -18,8 +17,9 @@ export const dynamic = 'force-dynamic'
  *   → 200 { ok, role, checklist } where checklist = the derived activation
  *     journey for the connected operator.
  *
- * READ-ONLY + OWNER-ONLY: the operator is resolved from the SESSION (email →
- * Operator), never from a client-supplied id, so there is no IDOR. It loads only
+ * READ-ONLY + OWNER-ONLY: the operator is resolved from the SESSION's stable id
+ * (session.user.id → Operator, never the stale JWT email, never a client-supplied
+ * id), so there is no IDOR; the DB email is used for the email-keyed profiles. It loads only
  * EXISTING signals (brand/restaurant/menu/Stripe status), computes the checklist
  * in memory via the pure engine, and returns it. No write, no payment logic, no
  * schema dependency. The checklist mirrors the SEC1 publication lock (no owner
@@ -30,23 +30,41 @@ export const dynamic = 'force-dynamic'
  */
 export async function GET(req: Request) {
   try {
+    // Resolve the operator from the STABLE session subject (JWT sub → session.user.id),
+    // never from the session email: a JWT email can be stale and reassigned to another
+    // account. Role/status/email/roles are all re-read from the DB. Fail closed.
     const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
+    const sessionId = (session?.user as { id?: string } | undefined)?.id
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
       return NextResponse.json({ ok: false, error: 'Non autorisé' }, { status: 401 })
     }
 
     const operator = await prisma.operator.findUnique({
-      where:  { email: session.user.email },
-      select: { id: true, role: true, status: true, emailVerifiedAt: true },
+      where:  { id: sessionId },
+      select: {
+        id: true, email: true, role: true, status: true, emailVerifiedAt: true,
+        operatorRoles: { select: { role: true } },
+      },
     })
     if (!operator) {
       return NextResponse.json({ ok: false, error: 'Utilisateur introuvable' }, { status: 401 })
+    }
+    // Same states as the login / callerOperator: pending_review keeps onboarding access;
+    // suspended, pending or unknown states fail closed.
+    if (!['active', 'pending_review'].includes(operator.status)) {
+      return NextResponse.json({ ok: false, error: 'Non autorisé' }, { status: 401 })
     }
 
     // Resolve which checklist to build. v1 = restaurateur: show it when the
     // operator actually holds the restaurant role (primary OR cumulative set),
     // mirroring /api/business/me which keys onboarding off the restaurant role.
-    const roles = await readOperatorRoles(operator.id, operator.role)
+    // Role set = live primary role ∪ OperatorRole rows (same union as readOperatorRoles;
+    // an empty primary degrades to the least-privileged 'consumer').
+    const roles = Array.from(new Set<string>([
+      operator.role && operator.role.trim() ? operator.role : 'consumer',
+      ...(Array.isArray(operator.operatorRoles) ? operator.operatorRoles : [])
+        .map((r) => r.role).filter((r): r is string => !!r),
+    ]))
 
     // ── Role-aware surface (Agent 98, ADDITIVE) — the guide on the affiliate dashboard
     //    requests ?role=affiliate. Served ONLY when the operator actually holds the
@@ -64,7 +82,7 @@ export async function GET(req: Request) {
     //    signals come from the EXISTING Creator entity (no money, no write; the creator-payout
     //    rail is untouched). The affiliate branch above + the restaurant path below are UNCHANGED.
     if (new URL(req.url).searchParams.get('role') === 'creator') {
-      return creatorActivation(session.user.email, operator.status === 'active')
+      return creatorActivation(operator.email, operator.status === 'active')
     }
 
     // ── Supplier surface (Agent 103, ADDITIVE — calque of the creator branch) — the guide on
@@ -73,7 +91,7 @@ export async function GET(req: Request) {
     //    READ-ONLY: signals come from the EXISTING SupplierProfile (no money, no write; the
     //    supplier payment rail is untouched). The branches above + the restaurant path below are UNCHANGED.
     if (new URL(req.url).searchParams.get('role') === 'supplier') {
-      return supplierActivation(session.user.email, operator.status === 'active')
+      return supplierActivation(operator.email, operator.status === 'active')
     }
 
     // ── Prestataire surface (Agent 104, ADDITIVE — calque of the supplier branch) — the guide on
@@ -82,7 +100,7 @@ export async function GET(req: Request) {
     //    READ-ONLY: signals come from the EXISTING PrestataireProfile (no money, no write; the
     //    prestataire payment rail is untouched). The branches above + the restaurant path below are UNCHANGED.
     if (new URL(req.url).searchParams.get('role') === 'prestataire') {
-      return prestataireActivation(session.user.email, operator.status === 'active')
+      return prestataireActivation(operator.email, operator.status === 'active')
     }
 
     // ── Franchisor surface (Agent 105, ADDITIVE — calque of the prestataire branch) — the guide on
