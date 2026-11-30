@@ -58,8 +58,8 @@ const scanRaw = (raw: string, headers: Record<string, string>) =>
 // actor helpers (same shape as tests/menu-mutation-ownership-route.test.ts)
 const anon = () => session.mockResolvedValue(null)
 const as = (id: string, role: string) => {
-  session.mockResolvedValue({ user: { email: `${id}@x.fr` } })
-  db.operator.findUnique.mockResolvedValue({ id, role })
+  session.mockResolvedValue({ user: { id, email: `${id}@x.fr` } })
+  db.operator.findUnique.mockResolvedValue({ id, role, status: 'active' })
 }
 
 beforeEach(() => {

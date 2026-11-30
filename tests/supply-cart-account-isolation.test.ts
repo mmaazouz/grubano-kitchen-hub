@@ -302,8 +302,8 @@ const post = (owner: string | null, body: unknown = { supplierProfileId: S, line
   })
 
 function arrangeHappyPath(operatorId: string) {
-  getSession.mockResolvedValue({ user: { email: 'r@x.fr' } })
-  db.operator.findUnique.mockResolvedValue({ id: operatorId, role: 'restaurant' })
+  getSession.mockResolvedValue({ user: { id: operatorId, email: 'r@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: operatorId, role: 'restaurant', status: 'active' })
   db.supplierProfile.findUnique.mockResolvedValue({ id: S, status: 'active', minimumOrderCents: 0 })
   db.supplierCatalogItem.findMany.mockResolvedValue([{ id: 'a', name: 'Tomate', unit: 'kg', priceCents: 250, available: true }])
   db.supplyOrder.create.mockResolvedValue({ id: 'o1', status: 'placed', totalCents: 500 })
@@ -350,8 +350,8 @@ describe('S–V — POST /api/marketplace/orders refuses a basket that is not th
     getSession.mockResolvedValue(null) // no session at all: still 401, not 409
     expect((await placeSupplyOrder(post(null))).status).toBe(401)
 
-    getSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ id: 'op-consumer', role: 'consumer' })
+    getSession.mockResolvedValue({ user: { id: 'op-consumer', email: 'c@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'op-consumer', role: 'consumer', status: 'active' })
     expect((await placeSupplyOrder(post('op-consumer'))).status).toBe(403) // role before owner
   })
 })
@@ -468,10 +468,11 @@ describe('the catalogue, the cart and the history each gate on the render\'s ide
     const auth = executable(read('lib/auth.ts'))
     expect(auth).toMatch(/id:\s*operator\.id/)                       // authorize → user.id
     expect(auth).toMatch(/\(session\.user as \{ id\?: string \}\)\.id\s*=\s*token\.sub/)
-    // callerOperator resolves the SAME row, by the session e-mail
+    // Resolve the SAME row by stable id, even after the session email is reassigned.
     const resolver = executable(read('lib/operator-session.ts'))
-    expect(resolver).toMatch(/prisma\.operator\s*\n?\s*\.findUnique\(\{ where: \{ email: session\.user\.email \}/)
-    expect(resolver).toMatch(/select: \{ id: true, role: true \}/)
+    expect(resolver).toMatch(/\.findUnique\(\{ where: \{ id \}/)
+    expect(resolver).toMatch(/select: \{ id: true, role: true, status: true \}/)
+    expect(resolver).not.toContain('session.user.email')
   })
 })
 

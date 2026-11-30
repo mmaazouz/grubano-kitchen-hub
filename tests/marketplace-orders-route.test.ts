@@ -33,12 +33,12 @@ const post = (body: unknown, owner = 'op1') =>
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getSession.mockResolvedValue({ user: { email: 'r@x.fr' } })
+  getSession.mockResolvedValue({ user: { id: 'op1', email: 'r@x.fr' } })
 })
 
 describe('POST /api/marketplace/orders — session-scoped + price snapshot', () => {
   it('places an order with operatorId FROM THE SESSION (body id ignored), snapshotting prices', async () => {
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1', status: 'active', minimumOrderCents: 0 })
     db.supplierCatalogItem.findMany.mockResolvedValue([{ id: 'a', name: 'Tomate', unit: 'kg', priceCents: 250, available: true }])
     db.supplyOrder.create.mockResolvedValue({ id: 'o1', status: 'placed', totalCents: 500 })
@@ -58,11 +58,11 @@ describe('POST /api/marketplace/orders — session-scoped + price snapshot', () 
     getSession.mockResolvedValue(null)
     expect((await POST(post({ supplierProfileId: 'sp1', lines: [{ catalogItemId: 'a', quantity: 1 }] }))).status).toBe(401)
 
-    getSession.mockResolvedValue({ user: { email: 'r@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer' })
+    getSession.mockResolvedValue({ user: { id: 'op1', email: 'r@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer', status: 'active' })
     expect((await POST(post({ supplierProfileId: 'sp1', lines: [{ catalogItemId: 'a', quantity: 1 }] }))).status).toBe(403)
 
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1', status: 'pending' })
     expect((await POST(post({ supplierProfileId: 'sp1', lines: [{ catalogItemId: 'a', quantity: 1 }] }))).status).toBe(400)
 
@@ -73,7 +73,7 @@ describe('POST /api/marketplace/orders — session-scoped + price snapshot', () 
   })
 
   it('enforces minimumOrderCents SERVER-SIDE (direct API call can not bypass the UI)', async () => {
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.supplierProfile.findUnique.mockResolvedValue({ id: 'sp1', status: 'active', minimumOrderCents: 1000 })
     db.supplierCatalogItem.findMany.mockResolvedValue([{ id: 'a', name: 'Tomate', unit: 'kg', priceCents: 250, available: true }])
     const res = await POST(post({ supplierProfileId: 'sp1', lines: [{ catalogItemId: 'a', quantity: 1 }] })) // 250 < 1000
@@ -84,13 +84,13 @@ describe('POST /api/marketplace/orders — session-scoped + price snapshot', () 
 
 describe('GET /api/marketplace/suppliers — discovery (active only)', () => {
   it('restaurant → 200 (active-only), consumer → 403, anon → 401', async () => {
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.supplierProfile.findMany.mockResolvedValue([])
     expect((await DISCOVER()).status).toBe(200)
     // Agent 111: visibility gate = active AND coherence cleared (lean-pending suppliers hidden).
     expect(db.supplierProfile.findMany.mock.calls[0][0].where).toEqual({ status: 'active', marketplaceCoherencePending: false })
 
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer', status: 'active' })
     expect((await DISCOVER()).status).toBe(403)
 
     getSession.mockResolvedValue(null)
