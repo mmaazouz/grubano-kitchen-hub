@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 // webhook marks paid idempotently for b2b_supply sessions only.
 
 const { db, caller, gate, lib, stripe, supConnect, alerts, audit } = vi.hoisted(() => ({
-  db: { supplyOrder: { findUnique: vi.fn(), updateMany: vi.fn() } },
+  db: { supplyOrder: { findUnique: vi.fn(), updateMany: vi.fn() }, stripePaymentException: { create: vi.fn(), updateMany: vi.fn() } },
   alerts: { sendAdminMoneyReviewAlert: vi.fn() },
   audit: { recordAdminAudit: vi.fn() },
   caller: vi.fn(),
@@ -36,7 +36,12 @@ const payReq = () => new Request('http://x/api/marketplace/orders/o1/pay', { met
 const params = (id: string) => ({ params: { id } })
 const ACTIVE_SUPPLIER = { status: 'active', stripeAccountId: 'acct_s', payoutStatus: 'active' }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  // R99: durable exception ledger resolves OK by default
+  db.stripePaymentException.create.mockResolvedValue({})
+  db.stripePaymentException.updateMany.mockResolvedValue({ count: 1 })
+})
 
 describe('POST /pay — gate + ownership + status + supplier-active (amounts via 5a lib)', () => {
   beforeEach(() => { gate.mockReturnValue(true); caller.mockResolvedValue({ id: 'op1', role: 'restaurant' }) })

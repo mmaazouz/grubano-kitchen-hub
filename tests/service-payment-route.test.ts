@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 // only, and still handles account.updated (P7). ⚠️ REAL money (TEST).
 
 const { db, caller, conn, inv, lib, stripe, alerts, audit } = vi.hoisted(() => ({
-  db: { serviceMission: { findUnique: vi.fn() }, serviceInvoice: { findUnique: vi.fn(), updateMany: vi.fn() } },
+  db: { serviceMission: { findUnique: vi.fn() }, serviceInvoice: { findUnique: vi.fn(), updateMany: vi.fn() }, stripePaymentException: { create: vi.fn(), updateMany: vi.fn() } },
   alerts: { sendAdminMoneyReviewAlert: vi.fn() },
   audit: { recordAdminAudit: vi.fn() },
   caller: vi.fn(),
@@ -41,6 +41,9 @@ const ISSUED = { id: 'inv1', number: 'PRS-2026-00001', amountCents: 10000, statu
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // R99: durable exception ledger resolves OK by default
+  db.stripePaymentException.create.mockResolvedValue({})
+  db.stripePaymentException.updateMany.mockResolvedValue({ count: 1 })
   conn.isPrestataireConnectLive.mockReturnValue(true)
   caller.mockResolvedValue({ id: 'op1', role: 'restaurant' })
   inv.mockResolvedValue(ISSUED)
@@ -149,7 +152,7 @@ describe('webhook — checkout.session.completed → idempotent mark-paid (servi
   }
 
   it('service_invoice PAID session + matching stored invoice -> CAS updateMany, 200 applied:true', async () => {
-    db.serviceInvoice.findUnique.mockResolvedValue({ status: 'issued', stripeCheckoutSessionId: 'cs_1', stripePaymentIntentId: null, serviceMission: { status: 'done' } })
+    db.serviceInvoice.findUnique.mockResolvedValue({ status: 'issued', stripeCheckoutSessionId: 'cs_1', stripeCheckoutAmountCents: 10000, stripePaymentIntentId: null, serviceMission: { status: 'done' } })
     db.serviceInvoice.updateMany.mockResolvedValue({ count: 1 })
     const res = await svcHook(svcEvent())
     expect(res.status).toBe(200)

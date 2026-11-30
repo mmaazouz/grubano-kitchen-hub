@@ -11,6 +11,7 @@ const { db, stripe, alerts, audit, gates } = vi.hoisted(() => ({
     supplyOrder:    { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     serviceMission: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     serviceInvoice: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
+    stripePaymentException: { create: vi.fn(), updateMany: vi.fn() },
   },
   stripe: { getStripe: vi.fn(), constructEvent: vi.fn(), create: vi.fn() },
   alerts: { sendAdminMoneyReviewAlert: vi.fn() },
@@ -65,6 +66,9 @@ beforeEach(() => {
   stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: stripe.constructEvent }, checkout: { sessions: { create: stripe.create } } })
   gates.supplier.mockReturnValue(true)
   gates.prestataire.mockReturnValue(true)
+  // R99: the durable exception ledger resolves successfully by default.
+  db.stripePaymentException.create.mockResolvedValue({})
+  db.stripePaymentException.updateMany.mockResolvedValue({ count: 1 })
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => vi.restoreAllMocks())
@@ -316,7 +320,8 @@ const MISSION = {
   status: 'accepted', depositStatus: 'pending', depositStripeSessionId: 'cs_A', depositStripePaymentIntentId: null,
   depositPaidCents: 3000, invoice: { id: 'inv1' },
 }
-const INVOICE = { status: 'issued', stripeCheckoutSessionId: 'cs_A', stripePaymentIntentId: null, serviceMission: { status: 'done' } }
+// R99: the starter persists the exact session amount (stripeCheckoutAmountCents) next to the session id.
+const INVOICE = { status: 'issued', stripeCheckoutSessionId: 'cs_A', stripeCheckoutAmountCents: 10000, stripePaymentIntentId: null, serviceMission: { status: 'done' } }
 
 describe('stripe-prestataire — deposit', () => {
   it('paid deposit → CAS on mission scalar state → applied', async () => {
@@ -387,6 +392,21 @@ describe('stripe-prestataire — invoice', () => {
     expect(arg.where).toEqual({ id: 'inv1', stripeCheckoutSessionId: 'cs_A', status: 'issued' })
     expect(arg.data).toMatchObject({ status: 'paid', stripePaymentIntentId: 'pi_A' })
     expect(db.serviceMission.updateMany).not.toHaveBeenCalled()
+  })
+  // R99: an invoice with no recorded checkout amount can no longer be applied (previously: no amount check).
+  it('invoice without stripeCheckoutAmountCents → amount_unknown, no write', async () => {
+    db.serviceInvoice.findUnique.mockResolvedValueOnce({ ...INVOICE, stripeCheckoutAmountCents: null })
+    const r = await deliver(prestatairePOST, event(invSession()))
+    expect(r.body).toMatchObject({ reason: 'amount_unknown' })
+    expect(db.serviceInvoice.updateMany).not.toHaveBeenCalled()
+    traced('amount_unknown')
+  })
+  it('R99: invoice amount differs from stripeCheckoutAmountCents → amount_mismatch, no write', async () => {
+    db.serviceInvoice.findUnique.mockResolvedValueOnce(INVOICE)
+    const r = await deliver(prestatairePOST, event(invSession({ amount_total: 9999 })))
+    expect(r.body).toMatchObject({ reason: 'amount_mismatch' })
+    expect(db.serviceInvoice.updateMany).not.toHaveBeenCalled()
+    traced('amount_mismatch')
   })
   it('cancelled mission → target_not_payable, no write', async () => {
     db.serviceInvoice.findUnique.mockResolvedValueOnce({ ...INVOICE, serviceMission: { status: 'cancelled' } })

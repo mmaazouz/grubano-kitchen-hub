@@ -68,7 +68,7 @@ describe('startServiceBalanceCheckout — balance destination charge (= completi
     expect(params.payment_intent_data.metadata).toMatchObject({ serviceInvoiceId: 'inv1', grubano_channel: SERVICE_PAY_CHANNEL })
     expect(opts.idempotencyKey).toBe('service_pay_inv1')                            // SAME as the full completion → one charge per invoice
     expect(db.serviceInvoice.update).not.toHaveBeenCalled()
-    expect(db.serviceInvoice.updateMany.mock.calls[0][0]).toEqual({ where: { id: 'inv1', status: { not: 'paid' } }, data: { stripeCheckoutSessionId: 'cs_bal' } })
+    expect(db.serviceInvoice.updateMany.mock.calls[0][0]).toEqual({ where: { id: 'inv1', status: { not: 'paid' } }, data: { stripeCheckoutSessionId: 'cs_bal', stripeCheckoutAmountCents: 7000 } })
   })
 })
 

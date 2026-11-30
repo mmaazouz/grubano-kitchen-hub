@@ -1,4 +1,5 @@
 import { recordAdminAudit } from '@/lib/admin-audit'
+import { prisma } from '@/lib/prisma'
 import { sendAdminMoneyReviewAlert } from '@/lib/admin-alerts'
 
 // ── R96 — B2B Checkout webhooks: retry policy + "paid but not applied" trace ──────────────
@@ -18,7 +19,9 @@ import { sendAdminMoneyReviewAlert } from '@/lib/admin-alerts'
 //   • PERMANENT mismatch (order cancelled, other session, amount/currency differs, row missing,
 //     a second PI on an already-paid row …)                  → 200 + trace, NO write
 //
-// "Trace" = a [PAID-NOT-APPLIED] console.error line (always) + a MONEY REVIEW admin alert
+// "Trace" = (R99) a DURABLE StripePaymentException row — REQUIRED before any 200: if it cannot be
+// written the handler answers 500 whatever the event age — + a [PAID-NOT-APPLIED] console.error line
+// (always) + a MONEY REVIEW admin alert
 // (console line + de-duplicated internal alert e-mail when ALERT_EMAIL is set — never a
 // customer e-mail) + an AdminAuditLog row (when ADMIN_AUDIT_ENABLED). Ids and cents only: no
 // personal data. Never throws — a trace failure must not change the HTTP answer.
@@ -47,6 +50,7 @@ export type PaidNotAppliedReason =
   | 'missing_payment_intent'
   | 'state_changed_concurrently'
   | 'persistence_failed_expired'
+  | 'amount_unknown'
 
 export interface PaidNotAppliedTrace {
   channel:         string
@@ -62,7 +66,101 @@ export interface PaidNotAppliedTrace {
   currency?:       string | null
 }
 
-export async function tracePaidNotApplied(t: PaidNotAppliedTrace): Promise<void> {
+// ── R99 — DURABLE exception ledger (StripePaymentException) ─────────────────────────────────
+// A console line or an e-mail is not a durable, recoverable record. A webhook may answer a
+// DEFINITIVE 200 for a collected-but-not-applied payment ONLY after a StripePaymentException row
+// exists for that event. If the row cannot be written (DB down, table missing before the
+// migration), the handler answers 500 so Stripe redelivers — whatever the event age.
+//
+// Idempotent per Stripe event id: create, or on the unique-key collision (redelivery, or two
+// concurrent deliveries racing the insert) bump attempts / lastSeenAt / reason on a row still
+// in 'retrying' | 'open'. A row already 'applied' | 'resolved' | 'dismissed' is never reopened
+// (the record exists → durable → true).
+export type ExceptionState = 'retrying' | 'open'
+
+function isUniqueViolation(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002'
+}
+
+export async function persistPaymentException(t: PaidNotAppliedTrace, state: ExceptionState): Promise<boolean> {
+  if (typeof t.eventId !== 'string' || !t.eventId) return false
+  const data = {
+    eventType:       t.eventType,
+    channel:         t.channel,
+    sessionId:       t.sessionId,
+    paymentIntentId: t.paymentIntentId,
+    targetType:      t.targetType,
+    targetId:        t.targetId,
+    reason:          t.reason,
+    amountTotal:     t.amountTotal ?? null,
+    expectedCents:   t.expectedCents ?? null,
+    currency:        t.currency ?? null,
+  }
+  try {
+    await prisma.stripePaymentException.create({ data: { eventId: t.eventId, ...data, state, attempts: 1 } })
+    return true
+  } catch (err) {
+    if (!isUniqueViolation(err)) {
+      console.error('[PAYMENT-EXCEPTION-NOT-PERSISTED]', t.eventId, t.reason, err instanceof Error ? err.name : 'unknown')
+      return false
+    }
+  }
+  // Redelivery / concurrent insert of the SAME event: the row exists.
+  // R99 review — states only ESCALATE: retrying → open. An 'open' row (permanent mismatch, waiting
+  // for a human) is never downgraded to 'retrying' by a later transient failure, so it can never be
+  // auto-closed by resolveRetryingExceptions().
+  try {
+    const now = new Date()
+    const res = state === 'open'
+      ? await prisma.stripePaymentException.updateMany({
+          where: { eventId: t.eventId, state: { in: ['retrying', 'open'] } },
+          data:  { attempts: { increment: 1 }, lastSeenAt: now, reason: t.reason, state: 'open' },
+        })
+      : await prisma.stripePaymentException.updateMany({
+          where: { eventId: t.eventId, state: 'retrying' },
+          data:  { attempts: { increment: 1 }, lastSeenAt: now, reason: t.reason },
+        })
+    if (res.count === 0 && state === 'retrying') {
+      // An 'open' row: count the observation without touching its state.
+      const bumped = await prisma.stripePaymentException.updateMany({
+        where: { eventId: t.eventId, state: 'open' },
+        data:  { attempts: { increment: 1 }, lastSeenAt: now },
+      })
+      if (bumped.count === 0) console.error('[PAYMENT-EXCEPTION-ALREADY-CLOSED]', t.eventId, t.reason)
+    } else if (res.count === 0) {
+      // Already applied / resolved / dismissed: never reopened, but the new observation is logged.
+      console.error('[PAYMENT-EXCEPTION-ALREADY-CLOSED]', t.eventId, t.reason)
+    }
+    return true
+  } catch (err) {
+    // The row exists (P2002 proved it) — durable even if the counter could not be bumped.
+    console.error('[PAYMENT-EXCEPTION-BUMP-FAILED]', t.eventId, err instanceof Error ? err.name : 'unknown')
+    return true
+  }
+}
+
+/** Close the 'retrying' rows of a Checkout session once its payment IS applied (on a redelivery,
+ *  or via another event of the same session). Rows in 'open' (permanent mismatch) stay open for a
+ *  human. Best-effort: the money state is already correct, a failure only leaves a stale row. */
+export async function resolveRetryingExceptions(sessionId: string, resolution: 'applied_on_retry' | 'already_applied'): Promise<void> {
+  if (!sessionId) return
+  try {
+    await prisma.stripePaymentException.updateMany({
+      where: { sessionId, state: 'retrying' },
+      data:  { state: 'applied', resolution, resolvedAt: new Date(), resolvedBy: WEBHOOK_ACTOR_ID },
+    })
+  } catch (err) {
+    console.error('[PAYMENT-EXCEPTION-RESOLVE-FAILED]', sessionId, err instanceof Error ? err.name : 'unknown')
+  }
+}
+
+/**
+ * Trace a collected-but-NOT-applied payment. Returns TRUE only when the durable
+ * StripePaymentException row exists — the caller may then answer 200. FALSE → the caller MUST
+ * answer 500 (Stripe redelivers). The console line, the money-review alert and the
+ * AdminAuditLog row stay best-effort and never change the answer.
+ */
+export async function tracePaidNotApplied(t: PaidNotAppliedTrace): Promise<boolean> {
   const facts = {
     channel:         t.channel,
     reason:          t.reason,
@@ -81,13 +179,14 @@ export async function tracePaidNotApplied(t: PaidNotAppliedTrace): Promise<void>
   } catch {
     /* never throw */
   }
+  const durable = await persistPaymentException(t, 'open')
   try {
     await sendAdminMoneyReviewAlert({
       kind:      'payment_not_applied',
       // One alert per (event, reason): a Stripe redelivery of the same event is not re-alerted.
       dedupeKey: `${t.eventId}:${t.reason}`,
       title:     `Paiement Stripe encaissé mais non appliqué (${t.reason})`,
-      facts,
+      facts:     { ...facts, durable },
     })
   } catch {
     /* best-effort */
@@ -99,18 +198,20 @@ export async function tracePaidNotApplied(t: PaidNotAppliedTrace): Promise<void>
       action:     'payment.not_applied',
       targetType: t.targetType,
       targetId:   t.targetId,
-      metadata:   facts,
+      metadata:   { ...facts, durable },
     })
   } catch {
     /* best-effort */
   }
+  return durable
 }
 
 /**
  * R96 review — a TRANSIENT failure answered with 500 inside the retry window. Stripe TEST mode
  * retries only a few times over hours, so an event may never reach the "> window → 200 + trace"
  * branch: log every occurrence and raise ONE money-review alert per (event, reason) on the first
- * one. No AdminAuditLog row (the final outcome is traced by tracePaidNotApplied). Never throws.
+ * one, and (R99) a best-effort StripePaymentException row in state 'retrying'. No AdminAuditLog
+ * row (the final outcome is traced by tracePaidNotApplied). Never throws.
  */
 export async function traceTransientRetry(t: PaidNotAppliedTrace): Promise<void> {
   const facts = {
@@ -123,6 +224,8 @@ export async function traceTransientRetry(t: PaidNotAppliedTrace): Promise<void>
   } catch {
     /* never throw */
   }
+  // R99 — durable 'retrying' row (best-effort: the DB is often what failed; the answer is 500 anyway).
+  await persistPaymentException(t, 'retrying')
   try {
     await sendAdminMoneyReviewAlert({
       kind:      'payment_not_applied',

@@ -72,7 +72,8 @@ export async function startServiceInvoiceCheckout(opts: {
   // R96 — never re-point a PAID invoice at a new session (the webhook matches on this id).
   const written = await prisma.serviceInvoice.updateMany({
     where: { id: opts.invoice.id, status: { not: 'paid' } },
-    data:  { stripeCheckoutSessionId: session.id },
+    // R99 — the session's exact amount is persisted WITH its id: the webhook compares amount_total to it.
+    data:  { stripeCheckoutSessionId: session.id, stripeCheckoutAmountCents: eco.restaurantPaysCents },
   })
   if (written.count === 0) throw new CheckoutAlreadyPaidError('service_invoice')
 
@@ -199,7 +200,8 @@ export async function startServiceBalanceCheckout(opts: {
   })
   const written = await prisma.serviceInvoice.updateMany({
     where: { id: opts.invoice.id, status: { not: 'paid' } },
-    data:  { stripeCheckoutSessionId: sessionId },
+    // R99 — the balance session's exact amount, persisted WITH its id (compared by the webhook).
+    data:  { stripeCheckoutSessionId: sessionId, stripeCheckoutAmountCents: opts.balanceCents },
   })
   if (written.count === 0) throw new CheckoutAlreadyPaidError('service_invoice')
   return { url, sessionId, chargedCents: opts.balanceCents }

@@ -39,7 +39,7 @@ describe('startServiceInvoiceCheckout — amounts strictly from P6, destination 
     expect(opts.idempotencyKey).toBe('service_pay_inv1')                            // one session per invoice → no double charge
     expect(db.serviceInvoice.update).not.toHaveBeenCalled()
     // R96: conditional write — never overwrites an already-paid invoice
-    expect(db.serviceInvoice.updateMany.mock.calls[0][0]).toEqual({ where: { id: 'inv1', status: { not: 'paid' } }, data: { stripeCheckoutSessionId: 'cs_1' } })
+    expect(db.serviceInvoice.updateMany.mock.calls[0][0]).toEqual({ where: { id: 'inv1', status: { not: 'paid' } }, data: { stripeCheckoutSessionId: 'cs_1', stripeCheckoutAmountCents: 10000 } })
   })
 
   it('the net (restaurantPays − app_fee) is exactly the prestataire payout — conservation', async () => {

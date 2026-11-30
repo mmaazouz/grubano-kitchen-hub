@@ -5,7 +5,7 @@ import { applySupplierAccountStatus, isSupplierConnectLive } from '@/lib/supplie
 import { SUPPLY_PAY_CHANNEL } from '@/lib/supply-payment'
 import { prisma } from '@/lib/prisma'
 import {
-  PAID_CHECKOUT_EVENTS, readPaidCheckout, tracePaidNotApplied, traceTransientRetry, withinRetryWindow,
+  PAID_CHECKOUT_EVENTS, readPaidCheckout, resolveRetryingExceptions, tracePaidNotApplied, traceTransientRetry, withinRetryWindow,
   type PaidNotAppliedReason,
 } from '@/lib/webhook-payment-trace'
 
@@ -71,9 +71,15 @@ async function handleSupplyCheckout(event: Stripe.Event): Promise<NextResponse> 
     paymentIntentId: paid.paymentIntentId, targetType: 'supply_order' as const, targetId: orderId,
     amountTotal: paid.amountTotal, currency: paid.currency,
   }
+  // R99 — a definitive 200 only once the exception is DURABLY recorded; otherwise 500 → redelivery.
   const skip = async (reason: PaidNotAppliedReason, extra: { expectedCents?: number | null } = {}) => {
-    await tracePaidNotApplied({ ...base, ...extra, reason })
+    const durable = await tracePaidNotApplied({ ...base, ...extra, reason })
+    if (!durable) return NextResponse.json({ error: 'payment_trace_not_durable' }, { status: 500 })
     return NextResponse.json({ received: true, applied: false, reason })
+  }
+  const done = async (body: Record<string, unknown>) => {
+    await resolveRetryingExceptions(paid.id, body.applied ? 'applied_on_retry' : 'already_applied')
+    return NextResponse.json(body)
   }
   const transient = async (reason: PaidNotAppliedReason) => {
     if (withinRetryWindow(event.created)) {
@@ -100,10 +106,10 @@ async function handleSupplyCheckout(event: Stripe.Event): Promise<NextResponse> 
 
   if (order.paymentStatus === 'paid') {
     // Replay of the SAME payment → idempotent. A DIFFERENT PaymentIntent means a second charge.
-    if (order.stripePaymentIntentId && order.stripePaymentIntentId !== paid.paymentIntentId) {
+    if (order.stripePaymentIntentId !== paid.paymentIntentId) { // R99 review: a NULL stored PI is not a replay
       return skip('already_paid_other_payment_intent')
     }
-    return NextResponse.json({ received: true, noop: true })
+    return done({ received: true, noop: true })
   }
   // The checkout starter persists the session id AFTER Stripe created it: a fast webhook can
   // win that race → retry (bounded), never guess.
@@ -111,10 +117,10 @@ async function handleSupplyCheckout(event: Stripe.Event): Promise<NextResponse> 
   if (order.stripeCheckoutSessionId !== paid.id) return skip('session_mismatch')
   if (!PAYABLE_ORDER_STATUSES.includes(order.status)) return skip('target_not_payable')
   if (!PAYABLE_PAYMENT_STATUSES.includes(order.paymentStatus)) return skip('payment_state_not_payable')
-  if (paid.currency !== null && paid.currency !== 'eur') return skip('currency_mismatch')
-  if (order.chargedCents > 0 && paid.amountTotal !== null && paid.amountTotal !== order.chargedCents) {
-    return skip('amount_mismatch', { expectedCents: order.chargedCents })
-  }
+  // R99 — currency and amount are REQUIRED to match (a missing value is a mismatch, never a pass).
+  if (paid.currency !== 'eur') return skip('currency_mismatch')
+  if (!(order.chargedCents > 0)) return skip('amount_unknown')
+  if (paid.amountTotal !== order.chargedCents) return skip('amount_mismatch', { expectedCents: order.chargedCents })
 
   let count = 0
   try {
@@ -131,7 +137,7 @@ async function handleSupplyCheckout(event: Stripe.Event): Promise<NextResponse> 
     console.error('[stripe-supplier webhook] write failed', err instanceof Error ? err.name : 'unknown')
     return transient('persistence_failed_expired')
   }
-  if (count === 1) return NextResponse.json({ received: true, applied: true })
+  if (count === 1) return done({ received: true, applied: true })
 
   // Lost the CAS: a concurrent delivery applied it (fine) or the order changed under us (trace).
   try {
@@ -139,7 +145,7 @@ async function handleSupplyCheckout(event: Stripe.Event): Promise<NextResponse> 
       where: { id: orderId }, select: { paymentStatus: true, stripePaymentIntentId: true },
     })
     if (now?.paymentStatus === 'paid' && now.stripePaymentIntentId === paid.paymentIntentId) {
-      return NextResponse.json({ received: true, noop: true })
+      return done({ received: true, noop: true })
     }
   } catch {
     return transient('persistence_failed_expired')

@@ -1336,6 +1336,10 @@ model ServiceInvoice {
   paidAt                  DateTime? // set once, when the payment webhook marks it paid
   stripeCheckoutSessionId String? // the Checkout session that charges the resto (TEST)
   stripePaymentIntentId   String? // the resulting PaymentIntent (destination charge)
+  // R99 — the EXACT amount (cents) of the Checkout session recorded in stripeCheckoutSessionId
+  // (full quote or balance-after-deposit), persisted by the checkout starter with the session id.
+  // The webhook refuses a paid session whose amount_total differs. NULL = legacy session (pre-R99).
+  stripeCheckoutAmountCents Int?
 
   @@index([restaurantOperatorId])
   @@index([prestataireProfileId])
@@ -2752,4 +2756,37 @@ model AdminAuditLog {
   @@index([actorId])
   @@index([action])
   @@index([createdAt])
+}
+
+// R99 — DURABLE ledger of Stripe B2B payments that were COLLECTED but NOT APPLIED (or whose
+// application is waiting for a retry). One row per Stripe event id (idempotent upsert): Stripe
+// redeliveries bump `attempts` / `lastSeenAt`. A webhook answers a definitive 200 for a paid-but-
+// not-applied event ONLY once this row is written; otherwise it answers 500 so Stripe redelivers.
+// Ids and cents only — no personal data. Reconciliation is manual (admin), recorded in
+// state / resolution / resolvedAt / resolvedBy. ADDITIVE table: no existing row is touched.
+model StripePaymentException {
+  id              String    @id @default(cuid())
+  eventId         String    @unique // evt_… (Stripe event id)
+  eventType       String
+  channel         String // b2b_supply | service_invoice | service_deposit
+  sessionId       String? // cs_…
+  paymentIntentId String? // pi_…
+  targetType      String // supply_order | service_invoice | service_mission
+  targetId        String?
+  reason          String // last PaidNotAppliedReason observed
+  amountTotal     Int?
+  expectedCents   Int?
+  currency        String?
+  state           String    @default("open") // retrying | open | applied | resolved | dismissed
+  attempts        Int       @default(1)
+  firstSeenAt     DateTime  @default(now())
+  lastSeenAt      DateTime  @default(now())
+  resolvedAt      DateTime?
+  resolution      String? // applied_on_retry | applied_manually | refunded | dismissed | …
+  resolvedBy      String? // Operator.id of the admin, or 'stripe-webhook'
+
+  @@index([state, firstSeenAt])
+  @@index([sessionId])
+  @@index([paymentIntentId])
+  @@index([targetType, targetId])
 }

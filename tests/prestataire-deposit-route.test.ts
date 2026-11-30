@@ -11,6 +11,7 @@ const { db, caller, conn, inv, lib, stripe, alerts, audit } = vi.hoisted(() => (
   db: {
     serviceMission: { findUnique: vi.fn(), updateMany: vi.fn() },
     serviceInvoice: { findUnique: vi.fn(), updateMany: vi.fn() },
+    stripePaymentException: { create: vi.fn(), updateMany: vi.fn() },
   },
   alerts: { sendAdminMoneyReviewAlert: vi.fn() },
   audit: { recordAdminAudit: vi.fn() },
@@ -50,6 +51,9 @@ const DEP = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // R99: durable exception ledger resolves OK by default
+  db.stripePaymentException.create.mockResolvedValue({})
+  db.stripePaymentException.updateMany.mockResolvedValue({ count: 1 })
   conn.isPrestataireConnectLive.mockReturnValue(true)
   caller.mockResolvedValue({ id: 'op1', role: 'restaurant' })
   inv.mockResolvedValue(ISSUED)
@@ -157,7 +161,7 @@ describe('webhook — deposit vs balance vs account, P7/P8 intact', () => {
     expect(lib.applyServiceDepositPaid).not.toHaveBeenCalled()
   })
   it('service_invoice -> CAS on the INVOICE (P8 unchanged), the mission deposit untouched', async () => {
-    db.serviceInvoice.findUnique.mockResolvedValue({ status: 'issued', stripeCheckoutSessionId: 'cs_1', stripePaymentIntentId: null, serviceMission: { status: 'done' } })
+    db.serviceInvoice.findUnique.mockResolvedValue({ status: 'issued', stripeCheckoutSessionId: 'cs_1', stripeCheckoutAmountCents: 7000, stripePaymentIntentId: null, serviceMission: { status: 'done' } })
     db.serviceInvoice.updateMany.mockResolvedValue({ count: 1 })
     stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => paidSession(
       { grubano_channel: 'service_invoice', serviceInvoiceId: 'inv1' }, { payment_intent: 'pi_b', amount_total: 7000 }) } })

@@ -5,7 +5,7 @@ import { isPrestataireConnectLive, applyPrestataireAccountStatus } from '@/lib/p
 import { SERVICE_PAY_CHANNEL, SERVICE_DEPOSIT_CHANNEL } from '@/lib/service-payment'
 import { prisma } from '@/lib/prisma'
 import {
-  PAID_CHECKOUT_EVENTS, readPaidCheckout, tracePaidNotApplied, traceTransientRetry, withinRetryWindow,
+  PAID_CHECKOUT_EVENTS, readPaidCheckout, resolveRetryingExceptions, tracePaidNotApplied, traceTransientRetry, withinRetryWindow,
   type PaidCheckout, type PaidNotAppliedReason, type PaidNotAppliedTrace,
 } from '@/lib/webhook-payment-trace'
 
@@ -61,8 +61,10 @@ export async function POST(req: Request) {
 const PAYABLE_MISSION_STATUSES = ['accepted', 'done']
 
 function outcome(event: Stripe.Event, base: Omit<PaidNotAppliedTrace, 'reason'>) {
+  // R99 — a definitive 200 only once the exception is DURABLY recorded; otherwise 500 → redelivery.
   const skip = async (reason: PaidNotAppliedReason, extra: { expectedCents?: number | null } = {}) => {
-    await tracePaidNotApplied({ ...base, ...extra, reason })
+    const durable = await tracePaidNotApplied({ ...base, ...extra, reason })
+    if (!durable) return NextResponse.json({ error: 'payment_trace_not_durable' }, { status: 500 })
     return NextResponse.json({ received: true, applied: false, reason })
   }
   const transient = async (reason: PaidNotAppliedReason) => {
@@ -70,13 +72,17 @@ function outcome(event: Stripe.Event, base: Omit<PaidNotAppliedTrace, 'reason'>)
     await traceTransientRetry({ ...base, reason })
     return NextResponse.json({ error: 'payment_persistence_retry' }, { status: 500 })
   }
-  return { skip, transient }
+  const done = async (body: Record<string, unknown>) => {
+    if (base.sessionId) await resolveRetryingExceptions(base.sessionId, body.applied ? 'applied_on_retry' : 'already_applied')
+    return NextResponse.json(body)
+  }
+  return { skip, transient, done }
 }
 
 async function handleDeposit(event: Stripe.Event, paid: PaidCheckout): Promise<NextResponse> {
   const missionId = paid.metadata.serviceMissionId || null
   const invoiceId = paid.metadata.serviceInvoiceId || null
-  const { skip, transient } = outcome(event, {
+  const { skip, transient, done } = outcome(event, {
     channel: SERVICE_DEPOSIT_CHANNEL, eventId: event.id, eventType: event.type, sessionId: paid.id,
     paymentIntentId: paid.paymentIntentId, targetType: 'service_mission', targetId: missionId,
     amountTotal: paid.amountTotal, currency: paid.currency,
@@ -102,19 +108,19 @@ async function handleDeposit(event: Stripe.Event, paid: PaidCheckout): Promise<N
   }
   if (!mission || mission.invoice?.id !== invoiceId) return skip('target_not_found')
   if (mission.depositStatus === 'paid') {
-    if (mission.depositStripePaymentIntentId && mission.depositStripePaymentIntentId !== paid.paymentIntentId) {
+    if (mission.depositStripePaymentIntentId !== paid.paymentIntentId) { // R99 review: a NULL stored PI is not a replay
       return skip('already_paid_other_payment_intent')
     }
-    return NextResponse.json({ received: true, noop: true })
+    return done({ received: true, noop: true })
   }
   if (!mission.depositStripeSessionId) return transient('session_not_persisted_expired')
   if (mission.depositStripeSessionId !== paid.id) return skip('session_mismatch')
   if (!PAYABLE_MISSION_STATUSES.includes(mission.status)) return skip('target_not_payable')
   if (mission.depositStatus !== 'pending') return skip('payment_state_not_payable')
-  if (paid.currency !== null && paid.currency !== 'eur') return skip('currency_mismatch')
-  if (mission.depositPaidCents > 0 && paid.amountTotal !== null && paid.amountTotal !== mission.depositPaidCents) {
-    return skip('amount_mismatch', { expectedCents: mission.depositPaidCents })
-  }
+  // R99 — currency and amount are REQUIRED to match (a missing value is a mismatch, never a pass).
+  if (paid.currency !== 'eur') return skip('currency_mismatch')
+  if (!(mission.depositPaidCents > 0)) return skip('amount_unknown')
+  if (paid.amountTotal !== mission.depositPaidCents) return skip('amount_mismatch', { expectedCents: mission.depositPaidCents })
 
   let count = 0
   try {
@@ -131,13 +137,13 @@ async function handleDeposit(event: Stripe.Event, paid: PaidCheckout): Promise<N
     console.error('[stripe-prestataire webhook] deposit write failed', err instanceof Error ? err.name : 'unknown')
     return transient('persistence_failed_expired')
   }
-  if (count === 1) return NextResponse.json({ received: true, applied: true })
+  if (count === 1) return done({ received: true, applied: true })
   try {
     const now = await prisma.serviceMission.findUnique({
       where: { id: missionId }, select: { depositStatus: true, depositStripePaymentIntentId: true },
     })
     if (now?.depositStatus === 'paid' && now.depositStripePaymentIntentId === paid.paymentIntentId) {
-      return NextResponse.json({ received: true, noop: true })
+      return done({ received: true, noop: true })
     }
   } catch {
     return transient('persistence_failed_expired')
@@ -147,7 +153,7 @@ async function handleDeposit(event: Stripe.Event, paid: PaidCheckout): Promise<N
 
 async function handleInvoice(event: Stripe.Event, paid: PaidCheckout): Promise<NextResponse> {
   const invoiceId = paid.metadata.serviceInvoiceId || null
-  const { skip, transient } = outcome(event, {
+  const { skip, transient, done } = outcome(event, {
     channel: SERVICE_PAY_CHANNEL, eventId: event.id, eventType: event.type, sessionId: paid.id,
     paymentIntentId: paid.paymentIntentId, targetType: 'service_invoice', targetId: invoiceId,
     amountTotal: paid.amountTotal, currency: paid.currency,
@@ -157,12 +163,16 @@ async function handleInvoice(event: Stripe.Event, paid: PaidCheckout): Promise<N
 
   let invoice: {
     status: string; stripeCheckoutSessionId: string | null; stripePaymentIntentId: string | null
+    stripeCheckoutAmountCents: number | null
     serviceMission: { status: string } | null
   } | null
   try {
     invoice = await prisma.serviceInvoice.findUnique({
       where:  { id: invoiceId },
-      select: { status: true, stripeCheckoutSessionId: true, stripePaymentIntentId: true, serviceMission: { select: { status: true } } },
+      select: {
+        status: true, stripeCheckoutSessionId: true, stripePaymentIntentId: true, stripeCheckoutAmountCents: true,
+        serviceMission: { select: { status: true } },
+      },
     })
   } catch (err) {
     console.error('[stripe-prestataire webhook] invoice read failed', err instanceof Error ? err.name : 'unknown')
@@ -170,10 +180,10 @@ async function handleInvoice(event: Stripe.Event, paid: PaidCheckout): Promise<N
   }
   if (!invoice) return skip('target_not_found')
   if (invoice.status === 'paid') {
-    if (invoice.stripePaymentIntentId && invoice.stripePaymentIntentId !== paid.paymentIntentId) {
+    if (invoice.stripePaymentIntentId !== paid.paymentIntentId) { // R99 review: a NULL stored PI is not a replay
       return skip('already_paid_other_payment_intent')
     }
-    return NextResponse.json({ received: true, noop: true })
+    return done({ received: true, noop: true })
   }
   if (!invoice.stripeCheckoutSessionId) return transient('session_not_persisted_expired')
   if (invoice.stripeCheckoutSessionId !== paid.id) return skip('session_mismatch')
@@ -183,9 +193,16 @@ async function handleInvoice(event: Stripe.Event, paid: PaidCheckout): Promise<N
     return skip('target_not_payable')
   }
   if (invoice.status !== 'issued') return skip('payment_state_not_payable')
-  if (paid.currency !== null && paid.currency !== 'eur') return skip('currency_mismatch')
-  // No amount check: the invoice stores the quote (amountCents), not the charged amount (fees /
-  // balance-after-deposit are computed at checkout time and not persisted). Documented gap.
+  // R99 — currency REQUIRED; the amount is compared to the EXACT amount the starter persisted with
+  // the session id (full quote or balance-after-deposit). NULL (no recorded amount) → not applied,
+  // durably traced for a human: never guessed.
+  if (paid.currency !== 'eur') return skip('currency_mismatch')
+  if (typeof invoice.stripeCheckoutAmountCents !== 'number' || !(invoice.stripeCheckoutAmountCents > 0)) {
+    return skip('amount_unknown')
+  }
+  if (paid.amountTotal !== invoice.stripeCheckoutAmountCents) {
+    return skip('amount_mismatch', { expectedCents: invoice.stripeCheckoutAmountCents })
+  }
 
   let count = 0
   try {
@@ -198,13 +215,13 @@ async function handleInvoice(event: Stripe.Event, paid: PaidCheckout): Promise<N
     console.error('[stripe-prestataire webhook] invoice write failed', err instanceof Error ? err.name : 'unknown')
     return transient('persistence_failed_expired')
   }
-  if (count === 1) return NextResponse.json({ received: true, applied: true })
+  if (count === 1) return done({ received: true, applied: true })
   try {
     const now = await prisma.serviceInvoice.findUnique({
       where: { id: invoiceId }, select: { status: true, stripePaymentIntentId: true },
     })
     if (now?.status === 'paid' && now.stripePaymentIntentId === paid.paymentIntentId) {
-      return NextResponse.json({ received: true, noop: true })
+      return done({ received: true, noop: true })
     }
   } catch {
     return transient('persistence_failed_expired')
