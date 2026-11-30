@@ -37,8 +37,8 @@ const storedInvoice = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  sessionMock.mockResolvedValue({ user: { email: 'op@x' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'op@x' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   db.restaurant.findUnique.mockResolvedValue({
     id: 'r1', operatorId: 'op1', name: 'Le Café', address: '1 rue', city: 'Paris',
     operator: { vatNumber: 'FR12345678901', country: 'FR' },
@@ -70,7 +70,7 @@ describe('owner-scoping', () => {
     expect((await call()).status).toBe(404)
   })
   it('admin downloads any restaurant invoice → 200', async () => {
-    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin' })
+    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ id: 'r1', operatorId: 'someoneElse', name: 'x', address: '', city: '', operator: { vatNumber: null, country: 'FR' } })
     expect((await call()).status).toBe(200)
   })

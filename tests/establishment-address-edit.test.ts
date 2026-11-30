@@ -35,7 +35,7 @@ vi.mock('@/lib/geocode', async (importOriginal) => {
 
 import { PATCH } from '@/app/api/restaurants/[id]/route'
 
-const sess = (email: string) => sessionMock.mockResolvedValue({ user: { email } })
+const sess = (email: string) => sessionMock.mockResolvedValue({ user: { id: 'op1', email } })
 
 const patch = (body: Record<string, unknown>) =>
   PATCH(new Request('https://app.grubano.com/api/restaurants/r1', {
@@ -57,7 +57,7 @@ const storedRestaurant = {
 
 const asOwner = () => {
   sess('owner@x')
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   db.restaurant.findUnique.mockResolvedValue({ ...storedRestaurant })
 }
 
@@ -129,7 +129,7 @@ describe('B3 — authorization on the address edit', () => {
 
   it('operator of ANOTHER restaurant → 403, no write (no IDOR)', async () => {
     sess('intruder@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'intruder', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'intruder', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ ...storedRestaurant })
     const res = await patch(body)
     expect(res.status).toBe(403)
@@ -145,7 +145,7 @@ describe('B3 — authorization on the address edit', () => {
 
   it('admin (sibling-route pattern) → 200 even on a foreign restaurant', async () => {
     sess('admin@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin' })
+    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ ...storedRestaurant })
     const res = await patch(body)
     expect(res.status).toBe(200)

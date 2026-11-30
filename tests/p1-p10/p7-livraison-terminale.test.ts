@@ -131,11 +131,17 @@ beforeEach(() => {
   db.refund.findMany.mockResolvedValue([])
   db.ledgerEntry.findMany.mockResolvedValue([])
   db.ledgerEntry.findFirst.mockResolvedValue(null)
-  db.operator.findUnique.mockResolvedValue(null)   // → loyalty + email lookups skip cleanly
+  // R95: ONE operator mock serves two readers. The courier's session account (select carries
+  // `operatorRoles`) resolves by id; every OTHER operator read (loyalty + email lookups) keeps the
+  // previous behaviour — null (skips cleanly); a test that needs one replaces the whole implementation.
+  db.operator.findUnique.mockImplementation(async (arg: { where?: { id?: string }; select?: Record<string, unknown> }) =>
+    arg?.select && 'operatorRoles' in arg.select
+      ? { id: 'op-courier', email: 'courier@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }
+      : null)
   db.restaurant.findUnique.mockResolvedValue(null)
   sendEmail.mockResolvedValue(undefined)
   // Courier deliver defaults (each test opts in via vi.stubEnv)
-  getServerSession.mockResolvedValue({ user: { email: 'courier@x.fr' } })
+  getServerSession.mockResolvedValue({ user: { id: 'op-courier', email: 'courier@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'cP' })
   db.mission.findUnique.mockResolvedValue({ id: 'm1', status: 'picked_up', courierId: 'cP' })
   db.mission.updateMany.mockResolvedValue({ count: 1 })

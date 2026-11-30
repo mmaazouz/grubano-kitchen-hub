@@ -10,13 +10,20 @@ export const dynamic = 'force-dynamic'
 // ── /api/operator/vat-number (P4.4-A) ─────────────────────────────────────────────
 // The partner sets/reads THEIR OWN intra-community VAT number (shown on Grubano's
 // commission invoice to them). OWNER-SCOPED: the operator is resolved from the SESSION
-// email — never a client-supplied id (no IDOR). zod whitelist = the single field; an
+// user id — never a client-supplied id (no IDOR). zod whitelist = the single field; an
 // empty value clears it (back to blank). Additive, money-neutral (display only).
 
 async function sessionOperator() {
   const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({ where: { email: session.user.email }, select: { id: true, vatNumber: true, country: true } })
+  // Stable JWT subject (never the e-mail: it can be stale/reassigned). Fail closed on
+  // missing id, DB error, or any status other than active/pending_review.
+  const id = (session?.user as { id?: string } | undefined)?.id
+  if (typeof id !== 'string' || !id.trim()) return null
+  const operator = await prisma.operator
+    .findUnique({ where: { id }, select: { id: true, status: true, vatNumber: true, country: true } })
+    .catch(() => null)
+  if (!operator || !['active', 'pending_review'].includes(operator.status)) return null
+  return operator
 }
 
 export async function GET() {

@@ -12,6 +12,7 @@ import { NextRequest } from 'next/server'
 const { auth, db, flag, rl } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
   db: {
+    operator: { findUnique: vi.fn() },
     logisticsProfile: { findUnique: vi.fn() },
     mission:          { findUnique: vi.fn() },
     courierPosition:  { upsert: vi.fn() },
@@ -40,7 +41,8 @@ const GOOD = { missionId: 'm1', lat: 48.85, lng: 2.35, accuracy: 12 }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'cP', trackingConsent: true })
   db.mission.findUnique.mockResolvedValue({ courierId: 'cP', status: 'accepted' })
   db.courierPosition.upsert.mockResolvedValue({ id: 'pos1' })

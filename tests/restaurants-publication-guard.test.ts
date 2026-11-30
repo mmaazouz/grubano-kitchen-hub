@@ -37,7 +37,7 @@ import { PATCH } from '@/app/api/restaurants/[id]/route'
 import { PATCH as PAUSE } from '@/app/api/restaurants/[id]/pause/route'
 import { POST } from '@/app/api/restaurants/route'
 
-const sess = (email: string) => sessionMock.mockResolvedValue({ user: { email } })
+const sess = (email: string) => sessionMock.mockResolvedValue({ user: { id: 'op1', email } })
 
 const patch = (body: Record<string, unknown>) =>
   PATCH(new Request('https://app.grubano.com/api/restaurants/r1', {
@@ -70,7 +70,7 @@ beforeEach(() => {
 describe('SEC1 — PATCH /api/restaurants/[id] (publication is admin-only)', () => {
   it('(a) owner cannot set isActive:true — it is stripped, the DB value is untouched', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', address: 'A', city: 'C' })
     const res = await patch({ isActive: true })
     expect(res.status).toBe(200)
@@ -80,7 +80,7 @@ describe('SEC1 — PATCH /api/restaurants/[id] (publication is admin-only)', () 
 
   it('(b) owner can still edit other fields (name applied, isActive still stripped)', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', address: 'A', city: 'C' })
     await patch({ name: 'Nouveau nom', isActive: true })
     const data = db.restaurant.update.mock.calls[0][0].data
@@ -90,7 +90,7 @@ describe('SEC1 — PATCH /api/restaurants/[id] (publication is admin-only)', () 
 
   it('(c) admin CAN publish (isActive:true is applied)', async () => {
     sess('admin@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin' })
+    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', address: 'A', city: 'C' })
     await patch({ isActive: true })
     expect(db.restaurant.update.mock.calls[0][0].data.isActive).toBe(true)
@@ -98,7 +98,7 @@ describe('SEC1 — PATCH /api/restaurants/[id] (publication is admin-only)', () 
 
   it('admin can also unpublish (isActive:false is applied)', async () => {
     sess('admin@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin' })
+    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', address: 'A', city: 'C' })
     await patch({ isActive: false })
     expect(db.restaurant.update.mock.calls[0][0].data.isActive).toBe(false)
@@ -106,7 +106,7 @@ describe('SEC1 — PATCH /api/restaurants/[id] (publication is admin-only)', () 
 
   it('(e) a non-owner non-admin editing another restaurant → 403, no write (no IDOR)', async () => {
     sess('intruder@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'intruder', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'intruder', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', address: 'A', city: 'C' })
     const res = await patch({ name: 'hijack' })
     expect(res.status).toBe(403)
@@ -117,7 +117,7 @@ describe('SEC1 — PATCH /api/restaurants/[id] (publication is admin-only)', () 
 describe('SEC1 — pause route (owner may pause, only admin may publish)', () => {
   it('(d) owner can pause / unpublish their own restaurant (isActive:false applied)', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1' })
     const res = await pause({ isActive: false })
     expect(res.status).toBe(200)
@@ -126,7 +126,7 @@ describe('SEC1 — pause route (owner may pause, only admin may publish)', () =>
 
   it('owner CANNOT bring it online via pause (isActive:true → 403, no write)', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1' })
     const res = await pause({ isActive: true })
     expect(res.status).toBe(403)
@@ -135,7 +135,7 @@ describe('SEC1 — pause route (owner may pause, only admin may publish)', () =>
 
   it('admin CAN bring it online via pause (isActive:true applied)', async () => {
     sess('admin@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin' })
+    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1' })
     const res = await pause({ isActive: true })
     expect(res.status).toBe(200)
@@ -146,7 +146,7 @@ describe('SEC1 — pause route (owner may pause, only admin may publish)', () =>
 describe('SEC1 — POST /api/restaurants (a created restaurant is never published)', () => {
   it('(f) create forces isActive:false even when the client sends true', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findFirst.mockResolvedValue(null) // no existing restaurant → not a duplicate
     const res = await create({ name: 'Resto', city: 'Orange', address: '12 rue de la Paix', isActive: true })
     expect(res.status).toBe(201)

@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 // no IDOR), role-gated (no profile → 403), whitelist (identity stripped), validated.
 
 const { db, getSession } = vi.hoisted(() => ({
-  db: { logisticsProfile: { findUnique: vi.fn(), update: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, logisticsProfile: { findUnique: vi.fn(), update: vi.fn() } },
   getSession: vi.fn(),
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -32,7 +32,8 @@ const VALID = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getSession.mockResolvedValue({ user: { email: 'k@courier.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'k@courier.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  getSession.mockResolvedValue({ user: { id: 'op1', email: 'k@courier.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'lp1' })
   db.logisticsProfile.update.mockResolvedValue({})
 })

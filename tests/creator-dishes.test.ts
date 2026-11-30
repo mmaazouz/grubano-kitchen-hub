@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 const { db } = vi.hoisted(() => ({
   db: {
     creator:          { findUnique: vi.fn() },
+    operator:         { findUnique: vi.fn() },
     creatorDish:      { findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
     dishAdoption:     { count: vi.fn() },
     dishSale:         { count: vi.fn() },
@@ -64,7 +65,8 @@ const setHistory = (active: number, allTime: number, sales: number) => {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  sessionMock.mockResolvedValue({ user: { email: 'chef@example.com' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'chef@example.com', role: 'creator', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'chef@example.com' } })
   db.creator.findUnique.mockResolvedValue({ id: 'c1' })
   db.creatorDish.findFirst.mockResolvedValue(dish)
   db.creatorDish.update.mockImplementation(({ data }: { data: Record<string, unknown> }) =>

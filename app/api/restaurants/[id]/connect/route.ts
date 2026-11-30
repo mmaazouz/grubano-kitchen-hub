@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import {
   createExpressAccount, createOnboardingLink, retrieveAccount, mapAccountStatus,
 } from '@/lib/stripe'
@@ -35,16 +34,9 @@ function stripeError(err: unknown) {
 // Owner-or-admin gate (same shape as the fulfillment endpoint). Returns the
 // restaurant row on success, or an error response to return immediately.
 async function authorize(restaurantId: string) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
-    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
-  }
-  const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
+  const operator = await callerOperator()
   if (!operator) {
-    return { error: NextResponse.json({ error: 'Utilisateur introuvable' }, { status: 401 }) }
+    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
   }
   const restaurant = await prisma.restaurant.findUnique({
     where:  { id: restaurantId },

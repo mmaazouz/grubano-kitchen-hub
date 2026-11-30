@@ -28,12 +28,19 @@ import { GET, POST } from '@/app/api/logistics/withdraw/route'
 beforeEach(() => { process.env.LOGISTICS_ENABLED = 'true' })
 afterEach(() => { delete process.env.LOGISTICS_ENABLED })
 
+let fiscal: Record<string, unknown> = {}
 beforeEach(() => {
   vi.clearAllMocks()
-  auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+  auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'lp1', status: 'active', partnerType: 'independent', stripeAccountId: 'acct_l1', payoutStatus: 'active' })
   // DAC7 fiscal COMPLETE by default (so the happy-path payout tests reach payPartner).
-  db.operator.findUnique.mockResolvedValue({ registeredAddress: '1 rue X', taxId: 'FR12345', taxIdCountry: 'FR', dateOfBirth: new Date('1990-01-01'), sellerType: 'individual' })
+  // R95: ONE operator mock serves two reads — the session account (select has `email`) and the
+  // fiscal read (`where: { id: <account id> }`, no email). FISCAL is swapped per test.
+  fiscal = { registeredAddress: '1 rue X', taxId: 'FR12345', taxIdCountry: 'FR', dateOfBirth: new Date('1990-01-01'), sellerType: 'individual' }
+  db.operator.findUnique.mockImplementation(async (arg: { where: { id?: string }; select?: Record<string, unknown> }) =>
+    arg.select && 'operatorRoles' in arg.select
+      ? { id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }
+      : arg.where.id === 'op1' ? fiscal : null)
   db.payout.findMany.mockResolvedValue([])
   pay.isLogisticsPayoutEnabled.mockReturnValue(true)
   pay.payPartner.mockResolvedValue({ status: 'paid', role: 'logistics', refId: 'lp1', amountCents: 6480, stripeTransferId: 'tr_l1', resumed: false })
@@ -79,7 +86,7 @@ describe('POST — payout, gated + KYC-before-money', () => {
     expect(pay.payPartner).not.toHaveBeenCalled()
   })
   it('DAC7 incomplete → fiscal_required, no payPartner (ÉTAPE 6, fiscal capture at 1st withdrawal)', async () => {
-    db.operator.findUnique.mockResolvedValue({ registeredAddress: null, taxId: null, taxIdCountry: null, dateOfBirth: null, sellerType: null })
+    fiscal = { registeredAddress: null, taxId: null, taxIdCountry: null, dateOfBirth: null, sellerType: null }
     const json = await (await POST()).json()
     expect(json).toEqual({ status: 'fiscal_required', fiscalComplete: false })
     expect(pay.payPartner).not.toHaveBeenCalled()

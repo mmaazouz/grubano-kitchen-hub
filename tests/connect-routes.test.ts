@@ -67,12 +67,16 @@ describe('POST /api/creator/connect', () => {
 
   it('(b) flag ON + session creator → 200 + link, onboarding scoped to the session creator', async () => {
     flagMock.mockReturnValue(true)
-    sessionMock.mockResolvedValue({ user: { email: 'c@x' } })
+    // R95 — the account is resolved by STABLE id from the DB; the profile by the DB e-mail.
+    sessionMock.mockResolvedValue({ user: { id: 'u_c', email: 'c@x' } })
+    db.operator.findUnique.mockResolvedValueOnce({ id: 'u_c', email: 'c@x', role: 'consumer', status: 'active', operatorRoles: [] })
     db.creator.findUnique.mockResolvedValue({ id: 'c1', stripeAccountId: null, payoutStatus: null })
     const res = await post(creatorPOST, '/api/creator/connect')
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ url: 'https://connect.stripe.test/onboard' })
     expect(startMock).toHaveBeenCalledWith('creator', { id: 'c1', accountId: null }, expect.any(Object))
+    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ id: 'u_c' })
+    expect(db.creator.findUnique.mock.calls[0][0].where).toEqual({ email: 'c@x' })
   })
 })
 
@@ -86,7 +90,8 @@ describe('POST /api/logistics/connect', () => {
 
   it('flag ON + ACTIVE session profile → 200, scoped + business_type from partnerType (P4.3 ÉTAPE 5)', async () => {
     flagMock.mockReturnValue(true)
-    sessionMock.mockResolvedValue({ user: { email: 'l@x' } })
+    sessionMock.mockResolvedValue({ user: { id: 'u_l', email: 'l@x' } })
+    db.operator.findUnique.mockResolvedValueOnce({ id: 'u_l', email: 'l@x', role: 'consumer', status: 'active', operatorRoles: [] })
     db.logisticsProfile.findUnique.mockResolvedValue({ id: 'l1', status: 'active', stripeAccountId: 'acct_l', payoutStatus: 'pending', partnerType: 'independent' })
     const res = await post(logisticsPOST, '/api/logistics/connect')
     expect(res.status).toBe(200)
@@ -96,7 +101,8 @@ describe('POST /api/logistics/connect', () => {
 
   it('flag ON + company partnerType → business_type=company', async () => {
     flagMock.mockReturnValue(true)
-    sessionMock.mockResolvedValue({ user: { email: 'l@x' } })
+    sessionMock.mockResolvedValue({ user: { id: 'u_l', email: 'l@x' } })
+    db.operator.findUnique.mockResolvedValueOnce({ id: 'u_l', email: 'l@x', role: 'consumer', status: 'active', operatorRoles: [] })
     db.logisticsProfile.findUnique.mockResolvedValue({ id: 'l1', status: 'active', stripeAccountId: 'acct_l', payoutStatus: 'pending', partnerType: 'company' })
     const res = await post(logisticsPOST, '/api/logistics/connect')
     expect(res.status).toBe(200)
@@ -105,7 +111,8 @@ describe('POST /api/logistics/connect', () => {
 
   it('flag ON + NON-active profile → 403, no onboarding (mirror of the supplier status gate)', async () => {
     flagMock.mockReturnValue(true)
-    sessionMock.mockResolvedValue({ user: { email: 'l@x' } })
+    sessionMock.mockResolvedValue({ user: { id: 'u_l', email: 'l@x' } })
+    db.operator.findUnique.mockResolvedValueOnce({ id: 'u_l', email: 'l@x', role: 'consumer', status: 'active', operatorRoles: [] })
     db.logisticsProfile.findUnique.mockResolvedValue({ id: 'l1', status: 'pending', stripeAccountId: null, payoutStatus: null })
     const res = await post(logisticsPOST, '/api/logistics/connect')
     expect(res.status).toBe(403)

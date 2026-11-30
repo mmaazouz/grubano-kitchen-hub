@@ -31,7 +31,7 @@ vi.mock('@/lib/geocode', () => ({
 import { PATCH } from '@/app/api/restaurants/[id]/route'
 import { PATCH as PAUSE } from '@/app/api/restaurants/[id]/pause/route'
 
-const sess = (email: string) => sessionMock.mockResolvedValue({ user: { email } })
+const sess = (email: string) => sessionMock.mockResolvedValue({ user: { id: 'op1', email } })
 
 const pause = async (body: Record<string, unknown>) => {
   const res = await PAUSE(new Request('https://app.grubano.com/api/restaurants/r1/pause', {
@@ -55,7 +55,7 @@ beforeEach(() => {
 describe('SEC2 — pause route (approvedAt rule)', () => {
   it('owner CAN resume an already-approved resto (approvedAt set, isActive:true) → applied, no re-stamp', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', isActive: false, approvedAt: APPROVED })
     const res = await pause({ isActive: true })
     expect(res.status).toBe(200)
@@ -66,7 +66,7 @@ describe('SEC2 — pause route (approvedAt rule)', () => {
 
   it('pause-capture: pausing a LIVE unstamped resto → offline + STAMP approvedAt', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', isActive: true, approvedAt: null })
     const res = await pause({ isActive: false })
     expect(res.status).toBe(200)
@@ -77,7 +77,7 @@ describe('SEC2 — pause route (approvedAt rule)', () => {
 
   it('pausing an already-approved live resto → offline, NO re-stamp', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', isActive: true, approvedAt: APPROVED })
     const res = await pause({ isActive: false })
     expect(res.status).toBe(200)
@@ -88,7 +88,7 @@ describe('SEC2 — pause route (approvedAt rule)', () => {
 
   it('owner STILL cannot publish a never-approved resto (approvedAt null, isActive:true) → 403, no write', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', isActive: false, approvedAt: null })
     const res = await pause({ isActive: true })
     expect(res.status).toBe(403)
@@ -99,7 +99,7 @@ describe('SEC2 — pause route (approvedAt rule)', () => {
 describe('SEC2 — PATCH /api/restaurants/[id] (approvedAt rule)', () => {
   it('owner CAN resume an already-approved resto via the profile PATCH (isActive:true applied)', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', address: 'A', city: 'C', isActive: false, approvedAt: APPROVED })
     const res = await patch({ isActive: true })
     expect(res.status).toBe(200)
@@ -108,7 +108,7 @@ describe('SEC2 — PATCH /api/restaurants/[id] (approvedAt rule)', () => {
 
   it('owner publish of a never-approved resto is still stripped (no isActive write)', async () => {
     sess('owner@x')
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
     db.restaurant.findUnique.mockResolvedValue({ operatorId: 'op1', address: 'A', city: 'C', isActive: false, approvedAt: null })
     const res = await patch({ isActive: true })
     expect(res.status).toBe(200)

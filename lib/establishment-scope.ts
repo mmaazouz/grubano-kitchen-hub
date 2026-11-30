@@ -17,9 +17,8 @@
 // isomorphic lib/establishment.ts (which the client switcher imports).
 
 import { cookies } from 'next/headers'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { ESTABLISHMENT_COOKIE, pickEstablishment } from '@/lib/establishment'
 
 export type EstablishmentScope =
@@ -31,14 +30,8 @@ const ALLOWED_ROLES = ['restaurant', 'admin']
 export async function resolveEstablishmentScope(
   explicit?: string | null,
 ): Promise<EstablishmentScope> {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
-    return { ok: false, status: 401, error: 'Non autorisé' }
-  }
-  const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
+  // Stable id, DB role, active/pending_review status — never the (possibly stale) e-mail.
+  const operator = await callerOperator()
   if (!operator) {
     return { ok: false, status: 401, error: 'Non autorisé' }
   }

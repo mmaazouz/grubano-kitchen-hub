@@ -15,8 +15,8 @@ const post = (body?: unknown) => POST({ json: async () => body ?? {} } as never)
 
 beforeEach(() => {
   vi.clearAllMocks()
-  sessionMock.mockResolvedValue({ user: { email: 'op@x' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', vatNumber: 'FR123', country: 'FR' })
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'op@x' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', status: 'active', vatNumber: 'FR123', country: 'FR' })
   db.operator.update.mockImplementation(({ data }: { data: { vatNumber: string | null } }) => Promise.resolve({ vatNumber: data.vatNumber }))
 })
 

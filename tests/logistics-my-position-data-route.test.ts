@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 const { auth, db, flag } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
-  db:   { logisticsProfile: { findUnique: vi.fn() }, courierPosition: { findMany: vi.fn(), deleteMany: vi.fn() } },
+  db:   { operator: { findUnique: vi.fn() }, logisticsProfile: { findUnique: vi.fn() }, courierPosition: { findMany: vi.fn(), deleteMany: vi.fn() } },
   flag: { isLogisticsTrackingEnabled: vi.fn() },
 }))
 vi.mock('next-auth', () => ({ getServerSession: auth.getServerSession }))
@@ -23,7 +23,8 @@ afterEach(() => { delete process.env.LOGISTICS_ENABLED })
 
 beforeEach(() => {
   vi.clearAllMocks()
-  auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'lp1', trackingConsent: true, trackingConsentAt: new Date('2026-07-01T00:00:00Z') })
   db.courierPosition.findMany.mockResolvedValue([{ missionId: 'm1', lat: 48.85, lng: 2.35, accuracy: 5, updatedAt: new Date() }])
   db.courierPosition.deleteMany.mockResolvedValue({ count: 1 })

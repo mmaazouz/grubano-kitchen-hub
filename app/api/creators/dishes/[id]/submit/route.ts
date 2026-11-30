@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { runDishVetting } from '@/lib/dish-submit'
 import { hasAllergenDeclaration } from '@/lib/dish-sheet'
 import { readDishSheet } from '@/lib/dish-sheet-db'
@@ -29,12 +28,14 @@ export async function POST(_req: Request, { params }: { params: { id: string } }
   if (!isCreatorEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+    // R95 — CURRENT DB e-mail of the stable session account (status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+    const acct = await resolveSessionAccount()
+    if (!acct.ok && acct.status !== 403) {
+      return NextResponse.json({ error: acct.status === 401 ? 'Non autorisé' : 'Service momentanément indisponible' }, { status: acct.status })
     }
-    const creator = await prisma.creator.findUnique({
-      where:  { email: session.user.email },
+    const email = acct.ok ? acct.account.email : null
+    const creator = !email ? null : await prisma.creator.findUnique({
+      where:  { email },
       select: { id: true },
     })
     if (!creator) return NextResponse.json({ error: 'Recette introuvable' }, { status: 404 })

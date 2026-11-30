@@ -8,7 +8,7 @@ import { NextRequest } from 'next/server'
 
 const { auth, db, flag, rl } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
-  db:   { logisticsProfile: { findUnique: vi.fn(), update: vi.fn() }, courierPosition: { deleteMany: vi.fn() } },
+  db:   { operator: { findUnique: vi.fn() }, logisticsProfile: { findUnique: vi.fn(), update: vi.fn() }, courierPosition: { deleteMany: vi.fn() } },
   flag: { isLogisticsTrackingEnabled: vi.fn() },
   rl:   { rateLimit: vi.fn((): Response | null => null) },
 }))
@@ -32,7 +32,8 @@ const patch = (body: unknown) => PATCH(new NextRequest('http://x/api/logistics/t
 
 beforeEach(() => {
   vi.clearAllMocks()
-  auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'lp1', trackingConsent: false })
   db.logisticsProfile.update.mockResolvedValue({ trackingConsent: true })
   db.courierPosition.deleteMany.mockResolvedValue({ count: 1 })
@@ -101,7 +102,7 @@ describe('PATCH', () => {
   it('no session → 401, no profile → 403, invalid body → 400 (no write on any)', async () => {
     auth.getServerSession.mockResolvedValue(null)
     expect((await patch({ consent: true })).status).toBe(401)
-    auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockResolvedValue(null)
     expect((await patch({ consent: true })).status).toBe(403)
     db.logisticsProfile.findUnique.mockResolvedValue({ id: 'lp1' })

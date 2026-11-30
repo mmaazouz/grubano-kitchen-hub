@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 // may toggle it off themselves). The "at least one role" + auth guards are unchanged.
 
 const { db, getSession, rolesMock } = vi.hoisted(() => ({
-  db: { creator: { findUnique: vi.fn(), update: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, creator: { findUnique: vi.fn(), update: vi.fn() } },
   getSession: vi.fn(),
   rolesMock: vi.fn(),
 }))
@@ -31,7 +31,8 @@ const patch = (body: unknown) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getSession.mockResolvedValue({ user: { email: 'amina@exemple.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'amina@exemple.fr', role: 'creator', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  getSession.mockResolvedValue({ user: { id: 'op1', email: 'amina@exemple.fr' } })
   db.creator.findUnique.mockResolvedValue({ id: 'cr1' })
   db.creator.update.mockResolvedValue({})
   rolesMock.mockResolvedValue({ isChef: true, isInfluencer: false }) // chef-only by default

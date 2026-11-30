@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { isValidDiscountPct } from '@/lib/campaigns'
 import { isCreatorEnabled } from '@/lib/creator-account'
 
@@ -31,9 +30,11 @@ const createSchema = z.object({
 const patchSchema = z.object({ id: z.string().min(1), status: z.literal('ended') })
 
 async function sessionCreator() {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.creator.findUnique({ where: { email: session.user.email }, select: { id: true } })
+  // R95 — CURRENT DB e-mail of the stable session account (login status), never the JWT
+  // e-mail (stale after an e-mail change, reclaimable by another account).
+  const acct = await resolveSessionAccount()
+  if (!acct.ok) return null
+  return prisma.creator.findUnique({ where: { email: acct.account.email }, select: { id: true } })
 }
 
 export async function GET() {

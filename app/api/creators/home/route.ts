@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { readCreatorRoles, DEFAULT_ROLES, type CreatorRoles } from '@/lib/creator-roles'
 import {
@@ -108,14 +107,17 @@ export async function GET() {
   if (!isCreatorEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+    // R95 — CURRENT DB e-mail of the stable session account (status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+    const acct = await resolveSessionAccount()
+    if (!acct.ok && acct.status !== 403) {
+      return NextResponse.json({ error: acct.status === 401 ? 'Non autorisé' : 'Service momentanément indisponible' }, { status: acct.status })
     }
+    const email = acct.ok ? acct.account.email : null
 
     // ── Fetch creator with dishes and referrals ───────────────────────────────
-    const creator = await prisma.creator.findUnique({
-      where: { email: session.user.email },
+    // No usable account e-mail → no lookup at all (never query an empty address).
+    const creator = !email ? null : await prisma.creator.findUnique({
+      where: { email },
       include: {
         dishes: { orderBy: { createdAt: 'desc' } },
         referrals: {

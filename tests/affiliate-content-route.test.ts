@@ -13,7 +13,7 @@ const { db } = vi.hoisted(() => ({
     creator:    { findUnique: vi.fn() },
     restaurant: { findFirst: vi.fn() },
     menuItem:   { findFirst: vi.fn() },
-    operator:   { findUnique: vi.fn() }, // step-2: resolves the influencer's operator for LLM quota attribution
+    operator:   { findUnique: vi.fn() }, // R95: session account re-read by id (also the LLM quota attribution id)
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -43,11 +43,11 @@ const CREATOR = { id: 'cr1', referralCode: 'MARCO20', referralLinkSlug: 'marco20
 
 beforeEach(() => {
   vi.clearAllMocks()
-  sessionMock.mockResolvedValue({ user: { email: 'creator@example.com' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'creator@example.com', role: 'creator', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'creator@example.com' } })
   db.creator.findUnique.mockResolvedValue(CREATOR)
   db.restaurant.findFirst.mockResolvedValue({ id: 'rest1', name: 'Gnocchi Bar', cuisine: ['italien'], coverPhoto: 'https://img/x.jpg' })
   db.menuItem.findFirst.mockResolvedValue(null)
-  db.operator.findUnique.mockResolvedValue({ id: 'op1' })
   rlMock.mockReturnValue({ ok: true, remaining: 29, resetMs: 1000 })
   genMock.mockResolvedValue([{ tone: 'punchy', text: 'Yum! https://grubano.com/ref/marco20' }])
 })

@@ -1,7 +1,6 @@
 import { trustedOrigin } from '@/lib/trusted-origin'
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { isConnectOnboardingEnabled, startConnectOnboarding, syncConnectStatus } from '@/lib/connect-onboarding'
 import { isLogisticsEnabled } from '@/lib/logistics-account'
@@ -15,8 +14,9 @@ export const dynamic = 'force-dynamic'
 // charge/payout here (= P4.3). Mirror of /api/supplier/connect.
 
 async function callerLogistics() {
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
+  // R95 — CURRENT DB e-mail of the stable session account (status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+  const acct = await resolveSessionAccount()
+  const email = acct.ok ? acct.account.email : null
   if (!email) return null
   return prisma.logisticsProfile.findUnique({
     where:  { email },

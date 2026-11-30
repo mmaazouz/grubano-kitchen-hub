@@ -10,6 +10,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 const { db } = vi.hoisted(() => ({
   db: {
     creator:        { findUnique: vi.fn() },
+    operator:       { findUnique: vi.fn() },
     referralConfig: { findFirst: vi.fn() },
     referralOrder:  { findMany: vi.fn() },
     referral:       { count: vi.fn() },
@@ -31,7 +32,8 @@ const CREATOR = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  sessionMock.mockResolvedValue({ user: { email: 'creator@example.com' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'creator@example.com', role: 'creator', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'creator@example.com' } })
   db.creator.findUnique.mockResolvedValue(CREATOR)            // email lookup AND readCreatorRoles(id)
   db.referralConfig.findFirst.mockResolvedValue({ commissionPctOfGrubanoFee: 0.30 })
   db.referralOrder.findMany.mockResolvedValue([])

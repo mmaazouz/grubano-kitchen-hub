@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 const { auth, db, missionsLib } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
-  db: { logisticsProfile: { findUnique: vi.fn() }, mission: { findMany: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, logisticsProfile: { findUnique: vi.fn() }, mission: { findMany: vi.fn() } },
   missionsLib: { isMissionsEnabled: vi.fn() },
 }))
 vi.mock('next-auth', () => ({ getServerSession: auth.getServerSession }))
@@ -33,6 +33,7 @@ const MISSION = (over = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
   missionsLib.isMissionsEnabled.mockReturnValue(true)
 })
 
@@ -47,14 +48,14 @@ it('gating OFF → 404, no DB touched', async () => {
 it('401 without session, 403 without a courier profile', async () => {
   auth.getServerSession.mockResolvedValueOnce(null)
   expect((await GET()).status).toBe(401)
-  auth.getServerSession.mockResolvedValueOnce({ user: { email: 'c@x.fr' } })
+  auth.getServerSession.mockResolvedValueOnce({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValueOnce(null)
   expect((await GET()).status).toBe(403)
   expect(db.mission.findMany).not.toHaveBeenCalled()
 })
 
 it('owner-scoped: queries pin courierId + the right status sets; reveals FULL dropoff + timestamps', async () => {
-  auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+  auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'cP' })
   db.mission.findMany
     .mockResolvedValueOnce([MISSION({ status: 'accepted' })])                                  // current

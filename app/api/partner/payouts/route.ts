@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount, sameAccountEmail } from '@/lib/session-account'
 import { isConnectOnboardingEnabled } from '@/lib/connect-onboarding'
 
 export const dynamic = 'force-dynamic'
@@ -10,17 +9,24 @@ export const dynamic = 'force-dynamic'
 // READ-ONLY. Returns whether the creator payout rail is enabled (the server-side
 // CREATOR_CONNECT_ENABLED gate, surfaced so the client UI can hide the section
 // cleanly) + the connected creator's OWN Payout rows. Owner-scoped: the creator is
-// resolved from the SESSION email (never a client id → no IDOR); 401 without a
-// session. NO write, NO money movement (payouts are triggered admin/cron — P4.3).
+// resolved from the SESSION ACCOUNT (never a client id → no IDOR); 401 without a
+// session. R95 — stable session id → DB row (login status) → CURRENT DB
+// e-mail keys the Creator row; the JWT e-mail (stale / reclaimable) is never used. NO write, NO money movement (payouts are triggered admin/cron — P4.3).
 
 export async function GET() {
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
-  if (!email) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+  const res = await resolveSessionAccount()
+  if (!res.ok) {
+    return NextResponse.json(
+      { error: res.status === 401 ? 'Non autorisé' : res.status === 503 ? 'Service momentanément indisponible' : 'Accès refusé' },
+      { status: res.status },
+    )
+  }
+  const { account } = res
 
   const enabled = isConnectOnboardingEnabled('creator')
 
-  const creator = await prisma.creator.findUnique({ where: { email }, select: { id: true } })
+  const row = await prisma.creator.findUnique({ where: { email: account.email }, select: { id: true, email: true } })
+  const creator = row && sameAccountEmail(row.email, account.email) ? row : null
   const payouts = creator
     ? await prisma.payout.findMany({
         where:   { role: 'creator', creatorId: creator.id },

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { readCreatorRoles } from '@/lib/creator-roles'
 import { isCreatorEnabled } from '@/lib/creator-account'
@@ -31,12 +30,15 @@ export async function PATCH(req: Request) {
   if (!isCreatorEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non connecté' }, { status: 401 })
+    // R95 — CURRENT DB e-mail of the stable session account (login status), never the JWT
+    // e-mail (stale after an e-mail change, reclaimable by another account).
+    const acct = await resolveSessionAccount()
+    if (!acct.ok && acct.status !== 403) {
+      return NextResponse.json({ error: acct.status === 401 ? 'Non connecté' : 'Service momentanément indisponible' }, { status: acct.status })
     }
-    const creator = await prisma.creator.findUnique({
-      where:  { email: session.user.email },
+    const email = acct.ok ? acct.account.email : null
+    const creator = !email ? null : await prisma.creator.findUnique({
+      where:  { email },
       select: { id: true },
     })
     if (!creator) {

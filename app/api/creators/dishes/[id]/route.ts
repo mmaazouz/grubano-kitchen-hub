@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { runDishVetting, detectAdvertising } from '@/lib/dish-submit'
 import { vetDish } from '@/lib/creator-vetting'
 import { sheetSchema } from '@/lib/dish-sheet'
@@ -45,10 +44,13 @@ const patchSchema = z.object({
 
 /** Resolve the dish IFF it belongs to the session creator — else null (→404). */
 async function resolveOwnedDish(id: string) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return { error: 401 as const }
+  // R95 — CURRENT DB e-mail of the stable session account (login status), never the JWT
+  // e-mail (stale after an e-mail change, reclaimable by another account).
+  const acct = await resolveSessionAccount()
+  if (!acct.ok && acct.status === 401) return { error: 401 as const }
+  if (!acct.ok) return { error: 404 as const }
   const creator = await prisma.creator.findUnique({
-    where:  { email: session.user.email },
+    where:  { email: acct.account.email },
     select: { id: true },
   })
   if (!creator) return { error: 404 as const }

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { issuerIdentity } from '@/lib/invoice'
 import { resolveVatRate } from '@/lib/tax'
 
@@ -43,16 +42,9 @@ export async function GET(
   { params }: { params: { id: string; invoiceId: string } },
 ) {
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-    const operator = await prisma.operator.findUnique({
-      where:  { email: session.user.email },
-      select: { id: true, role: true },
-    })
+    const operator = await callerOperator()
     if (!operator) {
-      return NextResponse.json({ error: 'Utilisateur introuvable' }, { status: 401 })
+      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
     const restaurant = await prisma.restaurant.findUnique({
       where:  { id: params.id },

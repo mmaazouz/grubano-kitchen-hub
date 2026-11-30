@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { isLogisticsPayoutEnabled, payPartner } from '@/lib/creator-payout'
 import { isConnectOnboardingEnabled, syncConnectStatus } from '@/lib/connect-onboarding'
@@ -40,8 +39,9 @@ type OperatorFiscal = {
 }
 
 async function callerLogistics() {
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
+  // R95 — CURRENT DB e-mail of the stable session account (status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+  const acct = await resolveSessionAccount()
+  const email = acct.ok ? acct.account.email : null
   if (!email) return null
   // The courier profile (Connect/status) + the Operator's DAC7 fiscal fields (same email;
   // LogisticsProfile is 1:1 with the Operator). Both owner-scoped by the SESSION email.
@@ -51,7 +51,7 @@ async function callerLogistics() {
       select: { id: true, status: true, partnerType: true, stripeAccountId: true, payoutStatus: true },
     }),
     prisma.operator.findUnique({
-      where:  { email },
+      where:  { id: acct.ok ? acct.account.id : '' },
       select: { registeredAddress: true, taxId: true, taxIdCountry: true, dateOfBirth: true, sellerType: true },
     }),
   ])

@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { isMissionsEnabled } from '@/lib/missions'
 import { serializeOwnMission } from '@/lib/mission-serialize'
@@ -24,8 +23,9 @@ export async function GET() {
     return NextResponse.json({ ok: false, error: 'not_found' }, { status: 404 })
   }
   try {
-    const session = await getServerSession(authOptions)
-    const email = session?.user?.email
+    // R95 — CURRENT DB e-mail of the stable session account (status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+    const acct = await resolveSessionAccount()
+    const email = acct.ok ? acct.account.email : null
     if (!email) return NextResponse.json({ ok: false, error: 'Non autorisé' }, { status: 401 })
 
     const profile = await prisma.logisticsProfile.findUnique({ where: { email }, select: { id: true } })

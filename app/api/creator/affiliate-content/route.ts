@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { readCreatorRoles } from '@/lib/creator-roles'
 import { buildAffiliateLink, buildAffiliateRestaurantLink } from '@/lib/affiliate-link'
 import { generateAffiliateCaptions, rateLimitCheck } from '@/lib/affiliate-content'
@@ -31,12 +30,14 @@ export async function POST(req: Request) {
   if (!isCreatorEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+    // R95 — CURRENT DB e-mail of the stable session account (login status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+    const acct = await resolveSessionAccount()
+    if (!acct.ok && acct.status !== 403) {
+      return NextResponse.json({ error: acct.status === 401 ? 'Non autorisé' : 'Service momentanément indisponible' }, { status: acct.status })
     }
-    const creator = await prisma.creator.findUnique({
-      where:  { email: session.user.email },
+    const email = acct.ok ? acct.account.email : null
+    const creator = !email ? null : await prisma.creator.findUnique({
+      where:  { email },
       select: { id: true, referralCode: true, referralLinkSlug: true },
     })
     if (!creator) {
@@ -96,11 +97,9 @@ export async function POST(req: Request) {
       ?? ''
     const code = creator.referralCode ?? null
 
-    // Per-partner LLM quota attribution: the influencer's own Operator (same session
-    // email). Best-effort — undefined → no quota. Reuses the already-loaded session.
-    const operatorId = (await prisma.operator
-      .findUnique({ where: { email: session.user.email }, select: { id: true } })
-      .catch(() => null))?.id
+    // Per-partner LLM quota attribution: the influencer's own Operator — R95: the stable
+    // account id already re-read from the DB (never a lookup by the JWT e-mail).
+    const operatorId = acct.ok ? acct.account.id : undefined
 
     const captions = await generateAffiliateCaptions({
       restaurantName: restaurant.name, cuisine, dishName, dishPrice, link, code, locale, operatorId,

@@ -10,16 +10,23 @@ export const dynamic = 'force-dynamic'
 // ── /api/operator/dac7 (P4.4-C) ───────────────────────────────────────────────────
 // The partner sets/reads THEIR OWN self-declared DAC7 fields (registered address, TIN +
 // its issuing country, date of birth for individuals, entity/individual type). OWNER-
-// SCOPED: the operator is resolved from the SESSION email — never a client id (no IDOR).
+// SCOPED: the operator is resolved from the SESSION user id — never a client id (no IDOR).
 // zod whitelist = exactly these fields; an empty value clears it. Additive, money-neutral.
 
 async function sessionOperator() {
   const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, registeredAddress: true, taxId: true, taxIdCountry: true, dateOfBirth: true, sellerType: true },
-  })
+  // Stable JWT subject (never the e-mail: it can be stale/reassigned). Fail closed on
+  // missing id, DB error, or any status other than active/pending_review.
+  const id = (session?.user as { id?: string } | undefined)?.id
+  if (typeof id !== 'string' || !id.trim()) return null
+  const op = await prisma.operator
+    .findUnique({
+      where:  { id },
+      select: { id: true, status: true, registeredAddress: true, taxId: true, taxIdCountry: true, dateOfBirth: true, sellerType: true },
+    })
+    .catch(() => null)
+  if (!op || !['active', 'pending_review'].includes(op.status)) return null
+  return op
 }
 
 export async function GET() {

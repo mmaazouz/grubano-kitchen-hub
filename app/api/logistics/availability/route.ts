@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { rateLimit } from '@/lib/rate-limit'
 import { isLogisticsAvailabilityEnabled } from '@/lib/logistics-availability'
@@ -21,8 +20,9 @@ export const dynamic = 'force-dynamic'
 // touched (deploy-before-migration is safe). Rate-limited on the write.
 
 async function sessionEmail(): Promise<string | null> {
-  const session = await getServerSession(authOptions)
-  return session?.user?.email ?? null
+  // R95 — CURRENT DB e-mail of the stable session account (status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+  const acct = await resolveSessionAccount()
+  return acct.ok ? acct.account.email : null
 }
 
 export async function GET() {

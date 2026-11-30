@@ -10,6 +10,7 @@ const { db } = vi.hoisted(() => ({
   db: {
     creatorDish:  { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     creator:      { findUnique: vi.fn() },
+    operator:     { findUnique: vi.fn() },
     dishAdoption: { findFirst: vi.fn() },
   },
 }))
@@ -50,6 +51,7 @@ const submit = () =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'chef@x.fr', role: 'creator', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
   db.creatorDish.findUnique.mockResolvedValue(dishRow)
   // readDishSheets' explicit select — the sheet exists by default.
   db.creatorDish.findMany.mockResolvedValue([{ id: 'd1', sheet: SHEET_JSON }])
@@ -104,7 +106,7 @@ describe('GET /api/dishes/[id]/sheet — the D1 server lock', () => {
 
 describe('POST submit — the D2 allergens gate', () => {
   beforeEach(() => {
-    sessionMock.mockResolvedValue({ user: { email: 'chef@x.fr' } })
+    sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'chef@x.fr' } })
     db.creator.findUnique.mockResolvedValue({ id: 'c1' })
     db.creatorDish.findFirst.mockResolvedValue({ ...dishRow, status: 'draft', description: 'desc', ingredients: ['gnocchi'] })
   })

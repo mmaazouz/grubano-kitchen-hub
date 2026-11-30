@@ -16,11 +16,11 @@ vi.mock('@/lib/prisma', () => ({ prisma: db }))
 import { GET, POST } from '@/app/api/operator/dac7/route'
 
 const post = (body?: unknown) => POST({ json: async () => body ?? {} } as never)
-const OWN = { id: 'op1', registeredAddress: '1 rue X', taxId: 'TIN1', taxIdCountry: 'FR', dateOfBirth: null, sellerType: 'entity' }
+const OWN = { id: 'op1', status: 'active', registeredAddress: '1 rue X', taxId: 'TIN1', taxIdCountry: 'FR', dateOfBirth: null, sellerType: 'entity' }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  sessionMock.mockResolvedValue({ user: { email: 'op@x' } })
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'op@x' } })
   db.operator.findUnique.mockResolvedValue(OWN)
   db.operator.update.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
     Promise.resolve({ registeredAddress: null, taxId: null, taxIdCountry: null, dateOfBirth: null, sellerType: null, ...data }))

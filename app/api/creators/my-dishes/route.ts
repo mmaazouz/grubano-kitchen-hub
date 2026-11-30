@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { sheetCompleteness, type DishSheet } from '@/lib/dish-sheet'
 import { readDishSheets } from '@/lib/dish-sheet-db'
 import { isCreatorEnabled } from '@/lib/creator-account'
@@ -58,14 +57,16 @@ export async function GET() {
   if (!isCreatorEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+    // R95 — CURRENT DB e-mail of the stable session account (login status), never the JWT
+    // e-mail (stale after an e-mail change, reclaimable by another account).
+    const acct = await resolveSessionAccount()
+    if (!acct.ok && acct.status !== 403) {
+      return NextResponse.json({ error: acct.status === 401 ? 'Non autorisé' : 'Service momentanément indisponible' }, { status: acct.status })
     }
+    // 403 (non-login status / unusable e-mail) → no lookup at all → the route's own "no profile" path.
+    const userEmail = acct.ok ? acct.account.email : null
 
-    const userEmail = session.user.email
-
-    const creator = await prisma.creator.findUnique({
+    const creator = !userEmail ? null : await prisma.creator.findUnique({
       where:   { email: userEmail },
       include: { dishes: { orderBy: { createdAt: 'desc' } } },
     })

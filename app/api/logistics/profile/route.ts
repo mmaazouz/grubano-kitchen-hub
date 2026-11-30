@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { isLogisticsEnabled } from '@/lib/logistics-account'
 
 export const dynamic = 'force-dynamic'
@@ -27,8 +26,9 @@ const patchSchema = z.object({
 })
 
 async function sessionEmail(): Promise<string | null> {
-  const session = await getServerSession(authOptions)
-  return session?.user?.email ?? null
+  // R95 — CURRENT DB e-mail of the stable session account (status), never the JWT e-mail (stale after an e-mail change, reclaimable by another account).
+  const acct = await resolveSessionAccount()
+  return acct.ok ? acct.account.email : null
 }
 
 export async function GET() {

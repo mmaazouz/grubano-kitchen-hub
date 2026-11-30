@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { decidePublication } from '@/lib/publication-rule'
 
 // ── /api/restaurants/[id]/pause ───────────────────────────────────────────────
@@ -25,17 +24,9 @@ const PauseInput = z.object({
 // Confirm the session user owns the restaurant (or is admin). Returns the
 // operator id on success, or a NextResponse to return immediately.
 async function authorize(restaurantId: string) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
-    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
-  }
-
-  const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
+  const operator = await callerOperator()
   if (!operator) {
-    return { error: NextResponse.json({ error: 'Utilisateur introuvable' }, { status: 401 }) }
+    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
   }
 
   const restaurant = await prisma.restaurant.findUnique({

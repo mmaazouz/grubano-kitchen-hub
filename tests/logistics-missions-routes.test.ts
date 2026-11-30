@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 const { auth, db, missionsLib, attr } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
-  db: { logisticsProfile: { findUnique: vi.fn() }, mission: { findMany: vi.fn() } },
+  db: { operator: { findUnique: vi.fn() }, logisticsProfile: { findUnique: vi.fn() }, mission: { findMany: vi.fn() } },
   missionsLib: { isMissionsEnabled: vi.fn(), createMission: vi.fn() },
   attr: { offeredMissionsForCourier: vi.fn(), acceptMission: vi.fn(), declineMission: vi.fn() },
 }))
@@ -37,6 +37,7 @@ const post = (body?: unknown) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
   missionsLib.isMissionsEnabled.mockReturnValue(true)
 })
 
@@ -59,7 +60,7 @@ describe('(b) auth — courier scope + requester role', () => {
   it('offered list: 401 no session, 403 no courier profile', async () => {
     auth.getServerSession.mockResolvedValueOnce(null)
     expect((await listOffered()).status).toBe(401)
-    auth.getServerSession.mockResolvedValueOnce({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValueOnce({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockResolvedValueOnce(null)
     expect((await listOffered()).status).toBe(403)
   })
@@ -75,7 +76,7 @@ describe('(b) auth — courier scope + requester role', () => {
 
 describe('(c) accept via route — delegates + graceful unavailable', () => {
   beforeEach(() => {
-    auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockResolvedValue({ id: 'cP' })
   })
   it('ok:true passes through', async () => {
@@ -95,7 +96,7 @@ describe('(c) accept via route — delegates + graceful unavailable', () => {
 
 describe('(d) decline via route — no-op, no penalty', () => {
   it('delegates to declineMission(id, courier) and returns {ok:true}', async () => {
-    auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockResolvedValue({ id: 'cP' })
     attr.declineMission.mockResolvedValueOnce({ ok: true })
     const res = await declineRoute(post(), { params: { id: 'm1' } })

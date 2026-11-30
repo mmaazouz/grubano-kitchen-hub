@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { readCreatorRoles } from '@/lib/creator-roles'
 import { runDishVetting } from '@/lib/dish-submit'
 import { sheetSchema, parseSheet, hasAllergenDeclaration } from '@/lib/dish-sheet'
@@ -41,10 +42,18 @@ export async function POST(req: Request) {
     if (!session?.user) {
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
+    // R95 — CURRENT DB e-mail of the stable session account (login status), never the JWT
+    // e-mail (stale after an e-mail change, reclaimable by another account).
+    // A Creator row may be CREATED below: keying it by a stale JWT e-mail would mint (or hijack)
+    // a profile on an address that now belongs to someone else.
+    const acct = await resolveSessionAccount()
+    if (!acct.ok) {
+      return NextResponse.json({ error: acct.status === 503 ? 'Service momentanément indisponible' : 'Non autorisé' }, { status: acct.status === 403 ? 403 : acct.status })
+    }
 
     const body = await req.json()
     const data = dishSchema.parse(body)
-    const userEmail = session.user.email!
+    const userEmail = acct.account.email
 
     // Find or create Creator record for this operator
     let creator = await prisma.creator.findUnique({ where: { email: userEmail } })

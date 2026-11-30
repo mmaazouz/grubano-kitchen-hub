@@ -38,7 +38,9 @@ const patch = (body?: unknown) => new Request('http://t/x', { method: 'PATCH', b
 
 beforeEach(() => {
   vi.clearAllMocks()
-  db.operator.findUnique.mockImplementation(async () => caller.row)
+  // R94 admin gate (caller u1) + R95 courier session account (op1): both re-read by stable id.
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+    where.id === 'op1' ? { id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] } : caller.row)
   db.operatorRole.findMany.mockImplementation(async () => caller.roles.map(role => ({ role })))
   caller.row = null; caller.roles = []
   logiAcct.ensureLogisticsOperator.mockResolvedValue({ ok: true })
@@ -96,12 +98,12 @@ describe('justificatifs — owner-scoped deposit', () => {
   it('PATCH 401 no session, 403 no profile', async () => {
     auth.getServerSession.mockResolvedValueOnce(null)
     expect((await justPatch(patch(VALID))).status).toBe(401)
-    auth.getServerSession.mockResolvedValueOnce({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValueOnce({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockResolvedValueOnce(null)
     expect((await justPatch(patch(VALID))).status).toBe(403)
   })
   it('PATCH valid → marks submitted (own profile only), with timestamp', async () => {
-    auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockResolvedValueOnce({ id: 'p1' })
     db.logisticsProfile.update.mockResolvedValueOnce({})
     const res = await justPatch(patch(VALID))
@@ -113,14 +115,14 @@ describe('justificatifs — owner-scoped deposit', () => {
     expect(call.data.justificatifsSubmittedAt).toBeInstanceOf(Date)
   })
   it('PATCH invalid (missing insurer) → 400, no write', async () => {
-    auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockResolvedValueOnce({ id: 'p1' })
     const res = await justPatch(patch({ ...VALID, insuranceInsurer: '' }))
     expect(res.status).toBe(400)
     expect(db.logisticsProfile.update).not.toHaveBeenCalled()
   })
   it('GET is column-tolerant: a read error degrades to status "none" (pre-migration safe)', async () => {
-    auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+    auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
     db.logisticsProfile.findUnique.mockRejectedValueOnce(new Error('Unknown column'))
     const res = await justGet()
     expect(res.status).toBe(200)

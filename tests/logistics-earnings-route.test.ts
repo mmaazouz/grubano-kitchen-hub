@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 
 const { auth, db, bal } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
-  db:   { logisticsProfile: { findUnique: vi.fn() }, courierEarning: { findMany: vi.fn() } },
+  db:   { operator: { findUnique: vi.fn() }, logisticsProfile: { findUnique: vi.fn() }, courierEarning: { findMany: vi.fn() } },
   bal:  { computePartnerBalance: vi.fn() },
 }))
 vi.mock('next-auth', () => ({ getServerSession: auth.getServerSession }))
@@ -24,7 +24,8 @@ afterEach(() => { delete process.env.LOGISTICS_ENABLED })
 
 beforeEach(() => {
   vi.clearAllMocks()
-  auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
+  auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'lp1' })
   db.courierEarning.findMany.mockResolvedValue([])
   bal.computePartnerBalance.mockResolvedValue({ availableCents: 0, paidCents: 0 })

@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 const { auth, db, missionsLib, attr, accrual, flag } = vi.hoisted(() => ({
   auth: { getServerSession: vi.fn() },
   db: {
+    operator: { findUnique: vi.fn() },
     logisticsProfile: { findUnique: vi.fn() },
     courierPosition:  { deleteMany: vi.fn() },
   },
@@ -43,9 +44,10 @@ const ctx = { params: { id: 'm1' } }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', email: 'c@x.fr', role: 'logistics', status: 'active', operatorRoles: [] }) // R95: session account re-read by id
   missionsLib.isMissionsEnabled.mockReturnValue(true)
   flag.isLogisticsTrackingEnabled.mockReturnValue(true)
-  auth.getServerSession.mockResolvedValue({ user: { email: 'c@x.fr' } })
+  auth.getServerSession.mockResolvedValue({ user: { id: 'op1', email: 'c@x.fr' } })
   db.logisticsProfile.findUnique.mockResolvedValue({ id: 'cP' })
   db.courierPosition.deleteMany.mockResolvedValue({ count: 1 })
   accrual.accrueCourierCourseEarning.mockResolvedValue(undefined)
