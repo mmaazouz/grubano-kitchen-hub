@@ -114,6 +114,13 @@ export function makeLoyaltyWorld(opts: {
     onLoyaltyCreate: null,
   }
 
+  // R101 — an order that spent points did so through a CONSUMED redemption: the world models a paid order, so
+  // it carries its `redeem` row (the balance field is left as the test set it). The refund's spent side is
+  // bounded by this row, never by Order.pointsRedeemed alone.
+  if (w.order.pointsRedeemed > 0) {
+    w.loyaltyTransactions.push({ id: 'lt_redeem', customerId: w.customer.id, orderId, type: 'redeem', points: -w.order.pointsRedeemed, sourceEventId: `redeem:${orderId}` })
+  }
+
   const matchLoyalty = (where: Any, r: LoyaltyRow): boolean => {
     if (!where) return true
     if (where.orderId !== undefined && r.orderId !== where.orderId) return false

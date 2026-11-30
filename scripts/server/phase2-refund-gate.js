@@ -533,6 +533,9 @@ async function main() {
     // The keys are `prorata:v1:<orderId>:<cum>`, so the largest `<cum>` is the FLOOR the reconciliation will
     // not go below — a proof set that shrank never hands points back.
     const appliedEarn = lts.filter((t) => t.type === 'earn_reversal').reduce((a, t) => a + -1 * Math.floor(Number(t.points) || 0), 0)
+    // R101 — the D2 base is bounded by the points really CONSUMED (|points| of the `redeem` rows), exactly like
+    // lib/loyalty-refund-apply: a released hold / unconfirmed payment leaves pointsRedeemed > 0 with no redeem row.
+    const consumedSpent = lts.filter((t) => t.type === 'redeem').reduce((a, t) => a + Math.abs(Math.floor(Number(t.points) || 0)), 0)
     const appliedSpent = lts.filter((t) => t.type === 'refund').reduce((a, t) => a + Math.floor(Number(t.points) || 0), 0)
     const prorataCums = lts
       .map((t) => (typeof t.sourceEventId === 'string' ? /^prorata:v1:[^:]+:(\d+)$/.exec(t.sourceEventId) : null))
@@ -546,7 +549,7 @@ async function main() {
     // signal is already in `lts` — no extra query.
     const legacyRefundRow = lts.some((t) => t.type === 'refund' && t.sourceEventId === null)
     loyalty = { earnRow: !!earnRow, earnPoints: earnRow ? earnRow.points : 0, balance: lc ? lc.pointsBalance : null, offset: lc ? lc.recoveryOffsetPoints : null, custId: lc ? lc.id : custId,
-      appliedEarn: appliedEarn, appliedSpent: appliedSpent, highWaterCum: highWaterCum, prorataKeys: prorataCums.length,
+      appliedEarn: appliedEarn, appliedSpent: appliedSpent, consumedSpent: consumedSpent, highWaterCum: highWaterCum, prorataKeys: prorataCums.length,
       grandfathered: legacyRefundRow }
     F('LOYALTY EFFECT ALREADY APPLIED (DB rows, L6.1 magnitudes)', 'D1 earn clawback ' + appliedEarn + ' pt · D2 spent restore ' + appliedSpent + ' pt · prorata keys ' + prorataCums.length + ' · high-water cum ' + highWaterCum + ' c')
     F('LOYALTY customer (DB)', lc ? 'pointsBalance ' + lc.pointsBalance + ' · recoveryOffsetPoints ' + lc.recoveryOffsetPoints : 'none')
@@ -706,7 +709,9 @@ async function main() {
         A('5 loyalty: the earn ROW credits ' + baseEarn + ' pt while Order.pointsEarned says ' + order.pointsEarned + ' — the engine prices D1 on the ROW; the column is not the base')
       }
       const tgtEarn = cumEff === null ? null : targetFor(baseEarn, cumEff)
-      const tgtSpent = cumEff === null ? null : targetFor(order.pointsRedeemed, cumEff)
+      // R101 — spent base = min(Order.pointsRedeemed, points actually consumed): same base as the writer.
+      const spentBase = Math.min(Math.max(0, Math.floor(order.pointsRedeemed)), loyalty.consumedSpent || 0)
+      const tgtSpent = cumEff === null ? null : targetFor(spentBase, cumEff)
       const dEarn = tgtEarn === null ? null : tgtEarn - (loyalty.appliedEarn || 0)
       const dSpent = tgtSpent === null ? null : tgtSpent - (loyalty.appliedSpent || 0)
       // REVIEW P2 — TWO SIGN CONVENTIONS, ONE LINE APART. `loyaltyConvergenceDelta` is a MAGNITUDE to claw
@@ -726,7 +731,7 @@ async function main() {
           : loyalty.grandfathered ? ' — BUT GRANDFATHERED: nothing is written'
             : ' — what reaches the VISIBLE BALANCE may be smaller: a clawback beyond it becomes recovery offset, a give-back releases offset debt first (see the offset line)'))
       F('EXPECTED LOYALTY — D2 SPENT RESTORE (L6.1 convergence)', tgtSpent === null ? 'NOT MEASURED (no proven set)'
-        : 'target ' + tgtSpent + ' pt (round(' + order.pointsRedeemed + '×' + cumEff + '/' + T + '), clamped)'
+        : 'target ' + tgtSpent + ' pt (round(' + spentBase + '×' + cumEff + '/' + T + '), clamped)'
         + ' · already applied ' + (loyalty.appliedSpent || 0) + ' pt · DELTA TO WRITE ' + (dSpent > 0 ? '+' : '') + dSpent + ' pt'
         + (dSpent === 0 ? ' — CONVERGED, the reconciliation writes NOTHING'
           : loyalty.grandfathered ? ' — BUT GRANDFATHERED: nothing is written' : ''))
@@ -737,7 +742,7 @@ async function main() {
       //     information (it says the set arrived out of order, or an old row over-applied), and removing it
       //     would hide that. It is NOT what the engine will write.
       const perEventEarn = cumAfter === null ? null : targetFor(baseEarn, cumAfter) - targetFor(baseEarn, cumBefore)
-      const perEventSpent = cumAfter === null ? null : targetFor(order.pointsRedeemed, cumAfter) - targetFor(order.pointsRedeemed, cumBefore)
+      const perEventSpent = cumAfter === null ? null : targetFor(spentBase, cumAfter) - targetFor(spentBase, cumBefore)
       F('PER-EVENT MODEL (planLoyaltyRefund) — CROSS-CHECK ONLY, **NOT THE ORACLE**', perEventEarn === null ? 'NOT MEASURED'
         : 'D1 ' + perEventEarn + ' pt · D2 ' + perEventSpent + ' pt'
         + ((perEventEarn === dEarn && perEventSpent === dSpent)

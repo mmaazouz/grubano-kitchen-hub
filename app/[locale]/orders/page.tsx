@@ -12,6 +12,7 @@ import OrdersClient, {
   type RestaurantView,
 } from '@/components/orders/OrdersClient'
 import { buildOrderViews } from '@/lib/orders-feed'
+import { AWAITING_PAYMENT_EXPIRY_MS, NOT_SETTLED_PAYMENT_WHERE, sweepStaleHolds } from '@/lib/loyalty-hold'
 import { claimsSurfaceOpen } from '@/lib/claim-flags'
 import RestaurantClaimsPanel from '@/components/claims/RestaurantClaimsPanel'
 import './orders.css'
@@ -78,12 +79,24 @@ async function loadData(
       where: {
         restaurantId,
         status:    'awaiting_payment',
-        createdAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+        createdAt: { lt: new Date(Date.now() - AWAITING_PAYMENT_EXPIRY_MS) },
+        // R101 — never expire an order whose payment is settling/settled (the webhook writes paymentStatus='paid'
+        // BEFORE the reveal flip). NULL-safe: see NOT_SETTLED_PAYMENT_WHERE.
+        ...NOT_SETTLED_PAYMENT_WHERE,
       },
       data: { status: 'expired' },
     })
   } catch (err) {
     console.error('[orders page] lazy expiry failed (page proceeds):', err)
+  }
+
+  // R101 — return the loyalty points held by orders that can no longer be paid (just expired above, cancelled, or
+  // settled offline). GLOBAL scan on purpose: a release returns no data (no tenant exposure) and a tenant-scoped
+  // read of the shared hold table could be starved by other tenants. Bounded + keyset-paged. Best-effort.
+  try {
+    await sweepStaleHolds(prisma, { all: true })
+  } catch (err) {
+    console.error('[orders page] loyalty hold sweep failed (page proceeds):', err)
   }
 
   // Menu items across the operator's brands — for the stock-out picker (the

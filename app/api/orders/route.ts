@@ -8,6 +8,7 @@ import { loadHoursContext, isOpenAtCtx, nextOpeningCtx, nextOpeningLabelFr } fro
 import { computeApplicationFee, type CommissionChannel } from '@/lib/commission'
 import { fetchActivePromotions, pickBestPromotion, resolveCodePromo } from '@/lib/promotions'
 import { resolveLoyaltyCredit, estimateStripeFeeCents, committedRoyaltyCents } from '@/lib/loyalty'
+import { HoldRefused, reservePointsForOrder, sweepStaleHolds } from '@/lib/loyalty-hold'
 import { smallOrderFeeCents, netBeforeAffiliateCents } from '@/lib/pricing'
 import { isTipsEnabled, sanitizeTipCents } from '@/lib/tips'
 import { isFranchisePosTaggingEnabled } from '@/lib/franchise-pos-tagging'
@@ -609,8 +610,20 @@ export async function POST(req: NextRequest) {
         // above from token.sub), never the JWT e-mail. The cap uses the SHARED
         // committedClaimsCents (Stripe + royalty + affiliation-on-net) computed above, so Grubano's margin stays ≥ 0 (D-A).
         const email = callerEmail
-        const lc = await prisma.loyaltyCustomer.findUnique({ where: { email }, select: { id: true, pointsBalance: true } })
+        let lc = await prisma.loyaltyCustomer.findUnique({ where: { email }, select: { id: true, pointsBalance: true } })
         if (lc) {
+          // R101 — return THIS customer's stale holds (expired / abandoned orders) BEFORE the credit is resolved, so
+          // the points they give back count for THIS order. Best-effort; the balance is re-read only when
+          // something was actually released, and resolveLoyaltyCredit itself is unchanged.
+          try {
+            const swept = await sweepStaleHolds(prisma, { customerId: lc.id })
+            if (swept.released > 0) {
+              lc = (await prisma.loyaltyCustomer.findUnique({ where: { id: lc.id }, select: { id: true, pointsBalance: true } })) ?? lc
+            }
+          } catch (sweepErr) {
+            console.error('[POST /api/orders] stale-hold sweep failed (checkout proceeds):',
+              sweepErr instanceof Error ? sweepErr.message : sweepErr)
+          }
           const r = resolveLoyaltyCredit({
             customerPointsBalance: lc.pointsBalance,
             subtotalCents,
@@ -756,18 +769,25 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // ── Loyalty credit application (L1) — TOLERANT post-create update ───────────
+    // ── Loyalty credit application (L1 → R101 ATOMIC RESERVATION) — TOLERANT ────
     // Reduces the total (food + applied fee) by the credit AND records
     // pointsRedeemed/loyaltyCreditCents TOGETHER, so the credit only takes effect
-    // when durably traced. Pre-db-push → throws → caught → loyalty fully inert.
-    // Points are NOT debited here (D6 — the confirmed-payment webhook does that).
+    // when durably traced. R101: the points are now RESERVED here, in the SAME
+    // transaction as the credit columns — a guarded decrement (WHERE pointsBalance >= n)
+    // plus a 'redeem_hold' ledger row keyed redeem:<orderId>. So the credit, the hold and
+    // the decrement commit together or not at all, and two concurrent orders can never
+    // reserve the same points (the loser stays at FULL price). The confirmed-payment
+    // webhook turns the hold into the consumption; expiry returns it (lib/loyalty-hold).
+    // Pre-db-push → throws → caught → loyalty fully inert (full price, nothing reserved).
     let appliedCreditCents = 0
     let appliedPointsSpent = 0
-    if (loyalty.creditCents > 0) {
+    if (loyalty.creditCents > 0 && loyalty.customerId) {
       try {
-        await prisma.order.update({
-          where: { id: order.id },
-          data:  {
+        await reservePointsForOrder(prisma, {
+          customerId: loyalty.customerId,
+          orderId:    order.id,
+          points:     loyalty.pointsSpent,
+          data: {
             total:              Math.max(0, round2(foodTotal + appliedSmallFeeCents / 100 - loyalty.creditCents / 100)),
             pointsRedeemed:     loyalty.pointsSpent,
             loyaltyCreditCents: loyalty.creditCents,
@@ -776,8 +796,12 @@ export async function POST(req: NextRequest) {
         appliedCreditCents = loyalty.creditCents
         appliedPointsSpent = loyalty.pointsSpent
       } catch (loyErr) {
-        console.error('[POST /api/orders] loyalty columns missing pre-db-push — credit NOT applied (order at full price):',
-          loyErr instanceof Error ? loyErr.message : loyErr)
+        if (loyErr instanceof HoldRefused) {
+          console.warn('[POST /api/orders] loyalty points no longer cover the credit — order stays at FULL price:', order.id)
+        } else {
+          console.error('[POST /api/orders] loyalty reservation failed (columns missing pre-db-push?) — credit NOT applied (order at full price):',
+            loyErr instanceof Error ? loyErr.message : loyErr)
+        }
       }
     }
 

@@ -11,8 +11,9 @@ import { NextRequest } from 'next/server'
 const { db, getToken, scope } = vi.hoisted(() => ({
   db: {
     operator:           { findUnique: vi.fn() },
-    loyaltyCustomer:    { findUnique: vi.fn(), findFirst: vi.fn() },
-    loyaltyTransaction: { findMany: vi.fn(), count: vi.fn() },
+    loyaltyCustomer:    { findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
+    loyaltyTransaction: { findMany: vi.fn(), count: vi.fn(), create: vi.fn() },
+    $transaction:       vi.fn(),
     restaurant:         { findFirst: vi.fn(), findUnique: vi.fn() },
     menuItem:           { findMany: vi.fn() },
     creator:            { findFirst: vi.fn() },
@@ -275,6 +276,11 @@ function armOrder() {
   db.dishSale.findFirst.mockResolvedValue(null)
   db.order.create.mockResolvedValue({ id: 'order1' })
   db.order.update.mockResolvedValue({ id: 'order1', status: 'awaiting_payment' })
+  // R101 — the credit is now applied by an atomic reservation (guarded decrement + hold row + order update in one
+  // interactive transaction): the double needs $transaction and those two writes. Mocks only; no assertion changed.
+  db.$transaction.mockImplementation(async (fn: (tx: typeof db) => unknown) => fn(db))
+  db.loyaltyCustomer.updateMany.mockResolvedValue({ count: 1 })
+  db.loyaltyTransaction.create.mockResolvedValue({ id: 'lt1' })
 }
 
 describe('R98 POST /api/orders — points of another account are never usable', () => {

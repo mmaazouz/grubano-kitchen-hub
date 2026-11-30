@@ -40,6 +40,8 @@ const { db } = vi.hoisted(() => ({
     closureException:  { findMany: vi.fn() },
     ledgerEntry:    { create: vi.fn(), findMany: vi.fn() },
     loyaltyCustomer: { updateMany: vi.fn(), findUnique: vi.fn() },
+    loyaltyTransaction: { create: vi.fn(), findMany: vi.fn() },
+    $transaction:    vi.fn(),
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -101,6 +103,11 @@ function arm() {
   db.order.update.mockResolvedValue({ id: 'order1', total: 20, status: 'received' })
   db.order.updateMany.mockResolvedValue({ count: 1 })
   db.order.count.mockResolvedValue(0)
+  // R101 — the credit is now applied by an atomic reservation (guarded decrement + hold row + order update in one
+  // interactive transaction): the double needs $transaction and those two writes. Mocks only; no assertion changed.
+  db.$transaction.mockImplementation(async (fn: (tx: typeof db) => unknown) => fn(db))
+  db.loyaltyCustomer.updateMany.mockResolvedValue({ count: 1 })
+  db.loyaltyTransaction.create.mockResolvedValue({ id: 'lt1' })
 }
 
 beforeEach(() => {

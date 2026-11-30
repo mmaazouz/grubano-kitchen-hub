@@ -36,6 +36,11 @@ function makeDb(seed: {
   if (seed.earnTx && state.customer && seed.order) {
     state.txns.push({ customerId: state.customer.id, orderId: 'o1', type: 'earn', points: seed.order.pointsEarned, sourceEventId: null })
   }
+  // R101 — an order that spent points did so through a CONSUMED `redeem` row; the spent-side base of a refund
+  // is bounded by it (never by Order.pointsRedeemed alone), so the fake of a paid order carries it.
+  if (state.customer && seed.order && seed.order.pointsRedeemed > 0) {
+    state.txns.push({ customerId: state.customer.id, orderId: 'o1', type: 'redeem', points: -seed.order.pointsRedeemed, sourceEventId: 'redeem:o1' })
+  }
   if (seed.seedTxns && state.customer) {
     for (const t of seed.seedTxns) {
       state.txns.push({ customerId: state.customer.id, orderId: 'o1', type: t.type, points: t.points, sourceEventId: t.sourceEventId })

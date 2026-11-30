@@ -62,6 +62,7 @@ import {
   type RefundEvent,
 } from '@/lib/loyalty-refund'
 import { sendAdminMoneyReviewAlert } from '@/lib/admin-alerts'
+import { consumedRedeemPoints } from '@/lib/loyalty-hold'
 
 /** Minimal prisma surface used here — lets tests inject a mock. */
 type Db = Pick<PrismaClient, 'order' | 'operator' | 'loyaltyCustomer' | 'loyaltyTransaction' | '$transaction' | '$queryRawUnsafe'>
@@ -275,7 +276,15 @@ async function convergeSide(
           // a later edit of `pointsEarned` claw back more points than the customer ever received.
           base = earnTx ? Math.max(0, Math.floor(Number(earnTx.points) || 0)) : 0
         } else {
-          base = Math.max(0, Math.floor(order.pointsRedeemed))
+          // R101 — the spent side is bounded by what was actually CONSUMED, never by the order column alone.
+          // A hold that was released (expired order) and never re-consumed, or a payment that never confirmed,
+          // leaves pointsRedeemed > 0 with no 'redeem' row: restoring it would hand back points that were never
+          // spent (inflation). The column stays the CAP (a refund can never restore more than the order's
+          // redemption); the consumed magnitude is the floor of the truth.
+          const redeemRows = await tx.loyaltyTransaction.findMany({
+            where: { orderId: args.orderId, type: 'redeem' }, select: { points: true },
+          })
+          base = Math.min(Math.max(0, Math.floor(order.pointsRedeemed)), consumedRedeemPoints(redeemRows))
         }
 
         // (c) The effect REALLY applied on this side of this order, and the high-water cumulative.

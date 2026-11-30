@@ -6,6 +6,8 @@ import { getStripe, mapAccountStatus, retrieveChargeFacts, type DepositStatus } 
 import { releaseHold } from '@/lib/deposit'
 import { recordLedgerEntry, type LedgerEntryInput } from '@/lib/ledger'
 import { reconcileLoyaltyOnRefund } from '@/lib/loyalty-refund-apply'
+import { consumeHeldPoints, releaseHeldPoints, type ConsumeOutcome } from '@/lib/loyalty-hold'
+import { replayLoyaltyProrata } from '@/lib/loyalty-prorata'
 import { isChargebacksEnabled, handleDisputeEvent, recordDisputeObservation } from '@/lib/dispute'
 import { isGhostOrderAutoRefundEnabled, isRefundsEnabled, executeRefund, computeRefundSplit, finalizeRefundRowFromStripe, markRefundRowFailed } from '@/lib/refund'
 import { assertChargeNotDisputed } from '@/lib/refund-dispute-guard'
@@ -208,6 +210,12 @@ export async function POST(req: Request) {
   // en 'released' alors que le VRAI hold restait requires_capture : état menteur
   // + toutes les libérations légitimes sautées ensuite (gardes !=='released').
   // Un PI d'addition/commande ne pilote JAMAIS le cycle empreinte.
+  // R101 — NO points release from here, on purpose. (1) payment_intent.payment_failed is NON-terminal in Stripe
+  // (the same PI can be retried and succeed), so it must never give the points back. (2) payment_intent.canceled
+  // of an order PI is NOT a safe "order abandoned" signal either: /api/orders/[id]/pay cancels the order's CURRENT
+  // PI (cancelIntent(existing.id)) when it recreates one on a retry, and the order row only points to the new PI
+  // afterwards — a release here could return the points of an order that is about to be paid. The hold is returned
+  // by the expiry sweep (lib/loyalty-hold.sweepStaleHolds); a payment landing afterwards is re-consumed.
   if (pi.metadata?.ticketId || pi.metadata?.orderId) {
     return NextResponse.json({ received: true, ignored: 'bill_or_order_pi' })
   }
@@ -426,6 +434,39 @@ async function handleTicketPaid(pi: Stripe.PaymentIntent) {
   }
 }
 
+// R101 — consumption of an order's loyalty points (see lib/loyalty-hold). A hold only ever exists next to
+// Order.pointsRedeemed > 0, so an order without points costs no query.
+//  • strict (main paid path + paid replay): a failure is LOGGED and RETHROWN so the handler answers 500 and Stripe
+//    redelivers — paymentStatus is already 'paid', so the redelivery goes through heal-on-replay, which re-runs this
+//    idempotent consumption. Swallowing it would leave the customer with points spent but never recorded as such.
+//  • non-strict (ghost branch): logged only; the reconcile / refund handling must still run.
+// After a consumption that actually happened, the DB-known refund reconciliation is replayed: a refund that landed
+// BEFORE the consumption could not restore points that were not yet consumed (the spent base is bounded by the
+// consumed rows). It reads Refund rows + ledger lines only (no Stripe call), is idempotent (cumulative target) and
+// best-effort.
+async function consumeOrderPoints(
+  orderId: string,
+  pointsRedeemed: number | null | undefined,
+  opts: { strict: boolean },
+): Promise<ConsumeOutcome | null> {
+  if (!(typeof pointsRedeemed === 'number' && pointsRedeemed > 0)) return null
+  try {
+    const outcome = await consumeHeldPoints(prisma, { orderId })
+    if (outcome === 'consumed' || outcome === 'reconsumed') {
+      try {
+        await replayLoyaltyProrata(prisma, orderId, { via: 'redeem_consumed' })
+      } catch (e) {
+        console.error('[LOYALTY MISS] refund reconciliation after consumption failed:', orderId, e instanceof Error ? e.message : e)
+      }
+    }
+    return outcome
+  } catch (e) {
+    console.error('[LOYALTY MISS] redeem consumption failed (table/columns missing?):', orderId, e instanceof Error ? e.message : e)
+    if (opts.strict) throw e
+    return null
+  }
+}
+
 // ── Checkout order paid (C1) — confirm the order, at-cent guard ────────────────
 // A pickup/delivery order's amount is FIXED at creation (not a live document), so
 // a mismatch is near-impossible — the guard is the money safety net all the same:
@@ -439,7 +480,7 @@ async function handleOrderPaid(pi: Stripe.PaymentIntent) {
   try {
     const order = await prisma.order.findUnique({
       where:  { id: orderId },
-      select: { id: true, status: true, total: true, paymentStatus: true, stripePaymentIntentId: true },
+      select: { id: true, status: true, total: true, paymentStatus: true, stripePaymentIntentId: true, pointsRedeemed: true },
     })
     if (!order) {
       console.warn(`[stripe webhook] order paid for ${pi.id} — order ${orderId} not found`)
@@ -456,6 +497,9 @@ async function handleOrderPaid(pi: Stripe.PaymentIntent) {
         data:  { status: 'received' },
       })
       if (healed.count > 0) console.warn(`[stripe webhook] heal-on-replay: order ${order.id} revealed on retry (was paid+awaiting_payment)`)
+      // R101 — heal-on-replay for the points too: a crash between paymentStatus='paid' and the consumption left the
+      // hold un-flipped. consumeHeldPoints is idempotent (CAS on the hold row), so replaying it is always safe.
+      await consumeOrderPoints(order.id, order.pointsRedeemed, { strict: true })
       return NextResponse.json({ received: true, noop: true, ...(healed.count > 0 ? { healed: true } : {}) }) // replay — idempotent
     }
 
@@ -488,6 +532,23 @@ async function handleOrderPaid(pi: Stripe.PaymentIntent) {
         return NextResponse.json({ received: true, noop: true, order: order.paymentStatus })
       }
       const capturedCents = pi.amount_received ?? pi.amount ?? 0
+      // R101 — the money WAS captured on a discounted order whose hold the expiry already returned: consume the
+      // points ONCE (guarded re-consume) BEFORE the reconcile/refund handling, so a later refund restores exactly
+      // what was consumed. Only a full eur capture counts as a payment of the discounted price.
+      let ghostConsumed: ConsumeOutcome | null = null
+      if (pi.currency === 'eur' && capturedCents >= Math.round(order.total * 100)) {
+        ghostConsumed = await consumeOrderPoints(order.id, order.pointsRedeemed, { strict: false })
+      }
+      // A settled ghost order must never keep a LIVE hold: when the points were NOT consumed (partial / non-EUR capture,
+      // or the consumption failed) give the hold back BEFORE the order is marked reconcile_manual / refunded.
+      // Best-effort; releaseHeldPoints is a no-op ('not_held') when there is no live hold.
+      if (order.pointsRedeemed > 0 && ghostConsumed !== 'consumed' && ghostConsumed !== 'reconsumed' && ghostConsumed !== 'already') {
+        try {
+          await releaseHeldPoints(prisma, { orderId: order.id })
+        } catch (e) {
+          console.error('[LOYALTY MISS] ghost order hold release failed:', order.id, e instanceof Error ? e.message : e)
+        }
+      }
       // T-48 (batch 2): the ghost-order auto-refund used to reach executeRefund on its OWN
       // standing flag alone — a permanent, never-expiring authorization to move money that
       // completely bypassed the refund window and its expiring lease. An automatic refund must
@@ -540,6 +601,13 @@ async function handleOrderPaid(pi: Stripe.PaymentIntent) {
       return NextResponse.json({ received: true, order: 'expired_needs_reconciliation', autoRefund: 'gated' })
     }
 
+    // R101 — the price actually charged must be in EUR: the order total is in euros, so a PI in another currency
+    // can never be compared to it. Not confirmed, nothing consumed; the ledger line above already records the fact.
+    if (pi.currency !== 'eur') {
+      console.error(`[stripe webhook] MONEY REVIEW: order ${order.id} PI ${pi.id} charged in '${pi.currency}', not eur — NOT confirmed paid`)
+      return NextResponse.json({ received: true, order: 'currency_mismatch', currency: pi.currency })
+    }
+
     const receivedCents = pi.amount_received ?? pi.amount ?? 0
     const totalCents    = Math.round(order.total * 100)
     if (receivedCents < totalCents) {
@@ -571,40 +639,15 @@ async function handleOrderPaid(pi: Stripe.PaymentIntent) {
       console.error('[stripe webhook] order reveal failed', e instanceof Error ? e.message : e)
     }
 
-    // ── Loyalty redemption DEBIT (chantier fidélité L1, D6) ─────────────────────
-    // Points are debited ONLY at the confirmed payment (here) — never on the
-    // browser return — so an abandoned checkout loses no points. Idempotent (one
-    // 'redeem' LoyaltyTransaction per order). The balance decrement + the ledger
-    // row are in the SAME DB transaction. Best-effort + column/table-tolerant: a
-    // failure never fails the webhook (the money is already 'paid' above).
-    try {
-      const lo = await prisma.order.findUnique({
-        where:  { id: order.id },
-        select: { pointsRedeemed: true, consumerId: true },
-      })
-      if (lo && lo.pointsRedeemed > 0) {
-        const already = await prisma.loyaltyTransaction.findFirst({
-          where: { orderId: order.id, type: 'redeem' }, select: { id: true },
-        })
-        if (!already) {
-          const operator = await prisma.operator.findUnique({ where: { id: lo.consumerId }, select: { email: true } })
-          const lc = operator?.email
-            ? await prisma.loyaltyCustomer.findUnique({ where: { email: operator.email }, select: { id: true } })
-            : null
-          if (lc) {
-            await prisma.$transaction([
-              prisma.loyaltyCustomer.update({ where: { id: lc.id }, data: { pointsBalance: { decrement: lo.pointsRedeemed } } }),
-              prisma.loyaltyTransaction.create({ data: { customerId: lc.id, orderId: order.id, type: 'redeem', points: -lo.pointsRedeemed } }),
-            ])
-          } else {
-            console.warn(`[stripe webhook] loyalty redeem: no LoyaltyCustomer for order ${order.id} — points NOT debited`)
-          }
-        }
-      }
-    } catch (e) {
-      console.error('[LOYALTY MISS] redeem debit failed (table/columns missing? order stays paid):',
-        order.id, e instanceof Error ? e.message : e)
-    }
+    // ── Loyalty redemption CONSUMPTION (chantier fidélité L1 → R101) ────────────────
+    // The points were RESERVED at order creation (a 'redeem_hold' row + guarded decrement, lib/loyalty-hold).
+    // Only here — after the amount AND currency checks passed and paymentStatus='paid' was written — does the
+    // hold become the consumption ('redeem'): a CAS on the one row keyed redeem:<orderId>, so exactly once and
+    // nothing is decremented a second time. A hold already returned by the expiry (late payment) and a LEGACY
+    // order (no hold row) are re-consumed with a guarded decrement; an insufficient balance is reported, never
+    // driven negative. STRICT: a failure is rethrown → 500 → Stripe redelivers (the money is already 'paid' above, so the
+    // redelivery goes through heal-on-replay, which re-runs this idempotent consumption).
+    await consumeOrderPoints(order.id, order.pointsRedeemed, { strict: true })
 
     return NextResponse.json({ received: true, order: 'paid' })
   } catch (err) {

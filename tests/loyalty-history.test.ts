@@ -76,7 +76,7 @@ describe('the ledger', () => {
     expect(db.loyaltyCustomer.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { email: 'client@example.com' } }))
     expect(db.loyaltyTransaction.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { customerId: 'lc1' }, orderBy: { createdAt: 'desc' } }))
+      expect.objectContaining({ where: { customerId: 'lc1', type: { not: 'redeem_hold_released' } }, orderBy: { createdAt: 'desc' } }))
     expect(body.transactions).toHaveLength(3)
     expect(body.total).toBe(3)
   })

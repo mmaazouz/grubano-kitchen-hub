@@ -5,6 +5,7 @@ import { getToken } from 'next-auth/jwt'
 import { prisma } from '@/lib/prisma'
 import { centsPerPoint, pointsToCents } from '@/lib/loyalty'
 import { resolveAccountById } from '@/lib/session-account'
+import { REDEEM_HOLD_RELEASED_TYPE, REDEEM_HOLD_TYPE, REDEEM_TYPE } from '@/lib/loyalty-hold'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/loyalty/history  — the connected consumer's points ledger (L2).
@@ -24,6 +25,10 @@ import { resolveAccountById } from '@/lib/session-account'
 export const dynamic = 'force-dynamic'
 
 const MAX_TAKE = 30
+
+// R101 — a released hold is a reservation that was returned: it nets to zero against the balance, so it is
+// NEVER shown (the displayed ledger must sum to the balance). A live hold is shown as a redeem flagged pending.
+const LEDGER_WHERE_BASE = { type: { not: REDEEM_HOLD_RELEASED_TYPE } } as const
 
 export async function GET(req: NextRequest) {
   try {
@@ -72,18 +77,20 @@ export async function GET(req: NextRequest) {
 
     const [rows, total] = await Promise.all([
       prisma.loyaltyTransaction.findMany({
-        where:   { customerId: customer.id },
+        where:   { customerId: customer.id, ...LEDGER_WHERE_BASE },
         orderBy: { createdAt: 'desc' },
         take,
         skip,
         select:  { id: true, type: true, points: true, orderId: true, createdAt: true },
       }),
-      prisma.loyaltyTransaction.count({ where: { customerId: customer.id } }),
+      prisma.loyaltyTransaction.count({ where: { customerId: customer.id, ...LEDGER_WHERE_BASE } }),
     ])
 
     const transactions = rows.map((r) => ({
       id:        r.id,
-      type:      r.type,                                    // earn | redeem | refund
+      // earn | redeem | refund — a live reservation (redeem_hold) is presented as a redeem, flagged pending.
+      type:      r.type === REDEEM_HOLD_TYPE ? REDEEM_TYPE : r.type,
+      pending:   r.type === REDEEM_HOLD_TYPE,
       points:    r.points,                                  // signed
       // Euro magnitude of the movement (server conversion rate, never client).
       euros:     pointsToCents(Math.abs(r.points)) / 100,

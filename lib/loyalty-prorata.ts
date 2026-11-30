@@ -46,6 +46,7 @@ import type { PrismaClient } from '@prisma/client'
 import { reconcileLoyaltyOnRefund, type ReconcileResult } from '@/lib/loyalty-refund-apply'
 import { loyaltyPointsCumulative, type RefundEvent } from '@/lib/loyalty-refund'
 import { sendAdminMoneyReviewAlert } from '@/lib/admin-alerts'
+import { consumedRedeemPoints } from '@/lib/loyalty-hold'
 
 /** The Prisma surface this module reads. Structural, so a test can inject a double. */
 type Db = Pick<PrismaClient, 'order' | 'refund' | 'ledgerEntry' | 'operator' | 'loyaltyCustomer' | 'loyaltyTransaction' | '$transaction' | '$queryRawUnsafe'>
@@ -204,7 +205,9 @@ async function detectProrataDrift(
       where: { orderId, type: 'earn' }, select: { points: true },
     })
     const earnBase = earn ? Math.max(0, Math.floor(Number(earn.points) || 0)) : 0
-    const spentBase = Math.max(0, Math.floor(order.pointsRedeemed))
+    // R101 — the same base as the writer (lib/loyalty-refund-apply): bounded by the points really CONSUMED.
+    const redeemRows = await db.loyaltyTransaction.findMany({ where: { orderId, type: 'redeem' }, select: { points: true } })
+    const spentBase = Math.min(Math.max(0, Math.floor(order.pointsRedeemed)), consumedRedeemPoints(redeemRows))
     // The cumulative the WRITER used, not merely the one visible now: it floors the proven Σ at the order's
     // high-water, so a set that has since shrunk must not read as a gap.
     const cum = Math.max(

@@ -28,7 +28,9 @@ const { db } = vi.hoisted(() => ({
     adoptionConfig:  { findFirst: vi.fn() },
     openingHour:     { findMany: vi.fn() },
     closureException:{ findMany: vi.fn() },
-    loyaltyCustomer: { findUnique: vi.fn() },
+    loyaltyCustomer: { findUnique: vi.fn(), updateMany: vi.fn() },
+    loyaltyTransaction: { create: vi.fn(), findMany: vi.fn() },
+    $transaction:    vi.fn(),
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -85,6 +87,11 @@ beforeEach(() => {
   db.creator.findFirst.mockResolvedValue(null)
   db.promotion.findMany.mockResolvedValue([])
   db.loyaltyCustomer.findUnique.mockResolvedValue({ id: 'lc1', pointsBalance: 100_000 }) // huge balance
+  // R101 — the credit is now applied by an atomic reservation (guarded decrement + hold row + order update in one
+  // interactive transaction): the double needs $transaction and those two writes. Mocks only; no assertion changed.
+  db.$transaction.mockImplementation(async (fn: (tx: typeof db) => unknown) => fn(db))
+  db.loyaltyCustomer.updateMany.mockResolvedValue({ count: 1 })
+  db.loyaltyTransaction.create.mockResolvedValue({ id: 'lt1' })
   db.adoptionConfig.findFirst.mockResolvedValue(null) // default 2% tiers
   db.dishAdoption.findMany.mockResolvedValue([])      // overridden per test
   db.dishSale.findFirst.mockResolvedValue(null)
