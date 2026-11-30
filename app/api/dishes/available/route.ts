@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { computeStarsForCreators } from '@/lib/creator-stars'
 import { offerExpired, WAITLIST_OFFER_TTL_HOURS } from '@/lib/waitlist-promotion'
 import { businessFace } from '@/lib/dish-sheet'
@@ -30,16 +29,14 @@ const ALLOWED_ROLES = ['restaurant', 'admin']
 
 export async function GET() {
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user) {
+    // R98 - the caller is resolved by the stable session id and the role is re-read from the DB:
+    // a JWT role frozen at sign-in (revoked admin, demoted account) never grants anything.
+    const caller = await callerOperator()
+    if (!caller) {
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
-    const user       = session.user as { id?: string; role?: string }
-    const operatorId = user.id
-    if (!operatorId) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-    if (!ALLOWED_ROLES.includes(user.role ?? '')) {
+    const operatorId = caller.id
+    if (!ALLOWED_ROLES.includes(caller.role)) {
       return NextResponse.json({ error: 'Accès réservé aux restaurateurs' }, { status: 403 })
     }
 

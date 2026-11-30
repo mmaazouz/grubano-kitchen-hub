@@ -70,8 +70,8 @@ const get = (qs = '') => GET(new Request(`http://x/api/menu${qs}`))
 
 const anon = () => session.mockResolvedValue(null)
 const as = (id: string, role: string) => {
-  session.mockResolvedValue({ user: { email: `${id}@x.fr` } })
-  db.operator.findUnique.mockResolvedValue({ id, role })
+  session.mockResolvedValue({ user: { id, email: `${id}@x.fr` } })
+  db.operator.findUnique.mockResolvedValue({ id, role, status: 'active' })
 }
 /** La marque demandée appartient à `operatorId` : le findFirst owner-scopé du
  *  handler ne la trouve QUE si le caller est ce propriétaire (ou admin). */

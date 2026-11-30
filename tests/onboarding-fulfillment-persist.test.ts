@@ -24,7 +24,7 @@ const { db, geo } = vi.hoisted(() => ({
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
-vi.mock('next-auth', () => ({ getServerSession: vi.fn(async () => ({ user: { email: 'op@x.zz' } })) }))
+vi.mock('next-auth', () => ({ getServerSession: vi.fn(async () => ({ user: { id: 'op1', email: 'op@x.zz' } })) }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/geocode', () => geo)
 

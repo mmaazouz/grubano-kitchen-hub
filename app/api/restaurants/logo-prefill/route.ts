@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/prisma'
+import { callerOperator } from '@/lib/operator-session'
 import { fetchSiteText, fetchSiteImage, SafeFetchError } from '@/lib/safe-fetch'
 import { isLogoPrefillEnabled, extractLogoCandidates, MAX_LOGO_CANDIDATES } from '@/lib/logo-detect'
 
@@ -18,12 +16,6 @@ export const dynamic = 'force-dynamic'
 // confirmation uploads to OUR storage via /logo-prefill/apply then the existing PATCH route.
 // GET reports the flag. Gated by ONBOARDING_AI_LOGO_PREFILL_ENABLED (POST 404s OFF). Errors
 // are GENERIC (no SSRF oracle). READ/contenu only — ZERO money surface.
-
-async function callerOperator(): Promise<{ id: string; role: string } | null> {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({ where: { email: session.user.email }, select: { id: true, role: true } })
-}
 
 function fetchErrorResponse(err: unknown): NextResponse {
   if (err instanceof SafeFetchError) {

@@ -38,7 +38,7 @@ beforeEach(() => {
 
 describe('stable server-session identity', () => {
   it('stale email owned by B resolves only A, with current DB roles and exact public shapes', async () => {
-    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant' })
+    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant', status: 'active' })
     expect(await callerScopedOperator()).toEqual({ id: A, roles: ['restaurant', 'creator'] })
     expect(getSession).toHaveBeenCalledWith(authOptions)
     expect(db.operator.findUnique.mock.calls.map(([query]) => query.where)).toEqual([{ id: A }, { id: A }])
@@ -53,7 +53,7 @@ describe('stable server-session identity', () => {
 
   it('a verified id works without any session email', async () => {
     getSession.mockResolvedValue({ user: { id: A } })
-    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant' })
+    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant', status: 'active' })
     expect(await callerScopedOperator()).toEqual({ id: A, roles: ['restaurant', 'creator'] })
   })
 
@@ -98,15 +98,15 @@ describe('live DB authorization and compatibility', () => {
   it.each(['active', 'pending_review'])('preserves every legitimate primary role for %s accounts', async (status) => {
     for (const role of ['restaurant', 'franchise', 'creator', 'consumer', 'admin', 'supplier', 'logistics', 'affiliate', 'prestataire']) {
       db.operator.findUnique.mockResolvedValue({ ...actor(), role, status, operatorRoles: [] })
-      expect(await callerOperator()).toEqual({ id: A, role })
+      expect(await callerOperator()).toEqual({ id: A, role, status }) // R98: status exposed (additive)
       expect(await callerScopedOperator()).toEqual({ id: A, roles: [role] })
     }
   })
 
   it('re-reads suspension and role revocation for an already-issued session', async () => {
-    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant' })
+    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant', status: 'active' })
     db.operator.findUnique.mockResolvedValue({ ...actor(), role: 'consumer', operatorRoles: [] })
-    expect(await callerOperator()).toEqual({ id: A, role: 'consumer' })
+    expect(await callerOperator()).toEqual({ id: A, role: 'consumer', status: 'active' })
     expect(await callerScopedOperator()).toEqual({ id: A, roles: ['consumer'] })
     db.operator.findUnique.mockResolvedValue({ ...actor(), status: 'suspended' })
     expect(await callerOperator()).toBeNull()
@@ -129,7 +129,7 @@ describe('actual NextAuth JWT/session callbacks', () => {
     } as Parameters<typeof session>[0])
     expect(verified.user).toMatchObject({ id: A, email: OLD_EMAIL, role: 'admin', roles: ['admin'] })
     getSession.mockResolvedValue(verified)
-    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant' })
+    expect(await callerOperator()).toEqual({ id: A, role: 'restaurant', status: 'active' })
     expect(await callerScopedOperator()).toEqual({ id: A, roles: ['restaurant', 'creator'] })
   })
 

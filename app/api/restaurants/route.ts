@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { geocodeAddressDetailed, isPlausibleAddress, haversineKm } from '@/lib/geocode'
 import { isNumericOnly, normalizeFrenchPostalCode, ADDRESS_FIELD_ERRORS } from '@/lib/address-validation'
 import { realReviewCounts, honestRating } from '@/lib/review-stats'
@@ -298,17 +297,10 @@ const CreateInput = z.object({
 
 export async function POST(req: Request) {
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-
-    const operator = await prisma.operator.findUnique({
-      where:  { email: session.user.email },
-      select: { id: true, role: true },
-    })
+    // R98 - caller resolved by the stable session id; role/status re-read from the DB.
+    const operator = await callerOperator()
     if (!operator) {
-      return NextResponse.json({ error: 'Utilisateur introuvable' }, { status: 401 })
+      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
     if (!['restaurant', 'admin'].includes(operator.role)) {
       return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })

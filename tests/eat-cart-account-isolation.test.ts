@@ -59,6 +59,7 @@ const { db, tokenMock } = vi.hoisted(() => ({
     creatorDish: { update: vi.fn() },
     adoptionConfig: { findFirst: vi.fn() },
     loyaltyCustomer: { findUnique: vi.fn() },
+    operator: { findUnique: vi.fn() }, // R98: resolveAccountById(token.sub)
     promoRedemption: { create: vi.fn() },
     promotion: { findMany: vi.fn() },
   },
@@ -454,7 +455,10 @@ const dbCalls = () =>
     .reduce((n, fn) => n + fn.mock.calls.length, 0)
 
 describe('I/J/K/L/U — POST /api/orders refuses a basket sent for another identity', () => {
-  beforeEach(() => { tokenMock.mockResolvedValue({ sub: 'B', role: 'consumer' }) })
+  beforeEach(() => {
+    tokenMock.mockResolvedValue({ sub: 'B', role: 'consumer' })
+    db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id, email: 'b@example.com', role: 'consumer', status: 'active', operatorRoles: [] })) // R98
+  })
 
   it('[I] header ABSENT → 409, before the body is parsed and with zero DB access', async () => {
     const res = await createOrder(orderReq({}) as never)

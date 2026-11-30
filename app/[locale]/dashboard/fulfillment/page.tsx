@@ -1,8 +1,7 @@
 import { redirect } from 'next/navigation'
 import { cookies } from 'next/headers'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { getTranslations } from 'next-intl/server'
 import { ESTABLISHMENT_COOKIE, pickEstablishment } from '@/lib/establishment'
 import { type EstablishmentOption } from '@/components/dashboard/EstablishmentSwitcher'
@@ -20,13 +19,14 @@ export const dynamic = 'force-dynamic'
 
 export default async function FulfillmentPage() {
   const t = await getTranslations('operator')
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
+  // R98 — identity = Operator re-read by session id (the JWT e-mail is frozen at sign-in)
+  const account = await resolveSessionAccount()
+  if (!account.ok) {
     redirect('/auth/magic')
   }
 
   const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
+    where:  { id: account.account.id },
     select: { id: true, role: true },
   })
 

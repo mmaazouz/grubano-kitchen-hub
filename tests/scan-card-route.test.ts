@@ -29,8 +29,8 @@ const IMG = 'QUJD' // tiny valid base64
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.ONBOARDING_AI_MENU_PREFILL_ENABLED = 'true'
-  session.mockResolvedValue({ user: { email: 'r@x.fr' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'r@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   llm.llmComplete.mockResolvedValue({ text: JSON.stringify([
     { name: 'Burrata', description: 'Crémeuse', price: 12.5, category: 'Entrées' },
     { name: 'Tiramisu', description: '', price: 6, category: 'Desserts' },
@@ -56,8 +56,8 @@ describe('POST — gating + owner-scoping', () => {
   it('no session → 401; non-restaurant role → 403', async () => {
     session.mockResolvedValue(null)
     expect((await post({ fileBase64: IMG, mediaType: 'image/jpeg' })).status).toBe(401)
-    session.mockResolvedValue({ user: { email: 'c@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer' })
+    session.mockResolvedValue({ user: { id: 'c1', email: 'c@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer', status: 'active' })
     expect((await post({ fileBase64: IMG, mediaType: 'image/jpeg' })).status).toBe(403)
     expect(llm.llmComplete).not.toHaveBeenCalled()
   })

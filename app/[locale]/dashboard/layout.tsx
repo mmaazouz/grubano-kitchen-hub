@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { unstable_setRequestLocale } from 'next-intl/server'
 import { type Locale } from '@/i18n'
 
@@ -30,15 +29,16 @@ export default async function DashboardLayout({
 }) {
   unstable_setRequestLocale(locale)
 
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
+  // R98 — identity = Operator re-read by session id (the JWT e-mail is frozen at sign-in)
+  const account = await resolveSessionAccount()
+  if (!account.ok) {
     // Middleware already redirects unauthenticated requests, but defensively
     // bounce here too — never render the dashboard for an anonymous request.
     redirect(`/${locale}/login`)
   }
 
   const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
+    where:  { id: account.account.id },
     select: { id: true, role: true },
   })
   if (!operator) {

@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/prisma'
+import { callerOperator } from '@/lib/operator-session'
 import { llmComplete, LlmQuotaError, LlmDisabledError } from '@/lib/llm'
 import { fetchSiteText, SafeFetchError } from '@/lib/safe-fetch'
 import { isSitePrefillEnabled, buildSiteExtractContent, parseSiteDraft } from '@/lib/site-extract'
@@ -19,12 +17,6 @@ export const dynamic = 'force-dynamic'
 // flag (the client mounts the import card only when ON). Gated by
 // ONBOARDING_AI_SITE_PREFILL_ENABLED (POST 404s OFF; GET enabled:false → profile screen
 // byte-identical). READ/contenu only — ZERO money surface.
-
-async function callerOperator(): Promise<{ id: string; role: string } | null> {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({ where: { email: session.user.email }, select: { id: true, role: true } })
-}
 
 export async function GET() {
   return NextResponse.json({ enabled: isSitePrefillEnabled() })

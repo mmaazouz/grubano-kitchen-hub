@@ -12,6 +12,8 @@ vi.mock('next-auth/jwt', () => ({ getToken: getTokenMock }))
 
 const { db } = vi.hoisted(() => ({
   db: {
+    // R98: the route re-reads the buyer Operator row (resolveAccountById) - DB e-mail/role are the authority.
+    operator: { findUnique: vi.fn() },
     restaurant:      { findFirst: vi.fn(), findUnique: vi.fn() },
     menuItem:        { findMany: vi.fn() },
     creator:         { findFirst: vi.fn() },
@@ -71,6 +73,7 @@ beforeEach(() => {
   process.env.DELIVERY_FULFILLMENT_ENABLED = 'true'
   vi.clearAllMocks()
   getTokenMock.mockResolvedValue({ sub: 'cust1', email: 'buyer@example.com', role: 'consumer' })
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id, email: 'buyer@example.com', role: 'consumer', status: 'active', operatorRoles: [] })) // R98
   db.restaurant.findFirst.mockResolvedValue({
     deliveryEnabled: true, pickupEnabled: true, id: 'rest1', isActive: true, archivedAt: null, deliveryFee: 2.99, minOrder: 10,
     commissionRateDineIn: null, commissionRatePickup: null,

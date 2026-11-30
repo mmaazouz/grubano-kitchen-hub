@@ -43,8 +43,8 @@ const avail = (id: string, available = false): Promise<Response> =>
 // actor helpers
 const anon = () => session.mockResolvedValue(null)
 const as = (id: string, role: string) => {
-  session.mockResolvedValue({ user: { email: `${id}@x.fr` } })
-  db.operator.findUnique.mockResolvedValue({ id, role })
+  session.mockResolvedValue({ user: { id, email: `${id}@x.fr` } })
+  db.operator.findUnique.mockResolvedValue({ id, role, status: 'active' })
 }
 const dishOwnedBy = (operatorId: string) =>
   db.menuItem.findUnique.mockResolvedValue({ id: 'm1', brand: { operatorId } })

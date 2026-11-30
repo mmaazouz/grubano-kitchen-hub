@@ -32,8 +32,8 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.ONBOARDING_AI_LOGO_PREFILL_ENABLED = 'true'
-  session.mockResolvedValue({ user: { email: 'r@x.fr' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'r@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   sf.fetchSiteText.mockResolvedValue('<meta property="og:image" content="https://cdn.x/logo.png"><link rel="icon" href="/favicon.ico">')
   sf.fetchSiteImage.mockResolvedValue({ bytes: PNG, mediaType: 'image/png' })
 })
@@ -57,8 +57,8 @@ describe('POST — gating + owner-scoping', () => {
   it('no session → 401; non-restaurant → 403 (no fetch)', async () => {
     session.mockResolvedValue(null)
     expect((await post({ url: URL_OK })).status).toBe(401)
-    session.mockResolvedValue({ user: { email: 'c@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer' })
+    session.mockResolvedValue({ user: { id: 'c1', email: 'c@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer', status: 'active' })
     expect((await post({ url: URL_OK })).status).toBe(403)
     expect(sf.fetchSiteText).not.toHaveBeenCalled()
   })

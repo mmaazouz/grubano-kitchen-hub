@@ -42,8 +42,8 @@ const create = (body: Record<string, unknown>) =>
   }))
 
 const asPartner = () => {
-  sessionMock.mockResolvedValue({ user: { email: 'partner@x' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  sessionMock.mockResolvedValue({ user: { id: 'op1', email: 'partner@x' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   db.restaurant.findFirst.mockResolvedValue(null) // no duplicate
 }
 

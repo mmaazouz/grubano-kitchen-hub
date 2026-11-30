@@ -7,7 +7,7 @@ import { authOptions } from '@/lib/auth'
 // token.sub to session.user.id). Email can be stale and reassigned to another user.
 // Re-read role/status from the DB on every call; never trust JWT role snapshots.
 // Server-only (imports next-auth) — never imported by a client page.
-export async function callerOperator(): Promise<{ id: string; role: string } | null> {
+export async function callerOperator(): Promise<{ id: string; role: string; status: string } | null> {
   const session = await getServerSession(authOptions)
   const id = (session?.user as { id?: string } | undefined)?.id
   if (typeof id !== 'string' || !id.trim()) return null
@@ -17,7 +17,8 @@ export async function callerOperator(): Promise<{ id: string; role: string } | n
   // Match the login states: pending_review retains onboarding/profile access.
   // Missing/unknown states fail closed along with pending and suspended accounts.
   if (!operator || !['active', 'pending_review'].includes(operator.status)) return null
-  return { id: operator.id, role: operator.role }
+  // R98 — status exposed (additive) so an admin bypass can require 'active' like checkAdmin.
+  return { id: operator.id, role: operator.role, status: operator.status }
 }
 
 // Same resolver, but returns the FULL role set (Operator.role + OperatorRole rows)

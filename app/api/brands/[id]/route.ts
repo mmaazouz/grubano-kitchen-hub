@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { MAX_FRANCHISE_ROYALTY_RATE } from '@/lib/franchise-royalty'
 import { z } from 'zod'
 
@@ -16,16 +15,10 @@ export const dynamic = 'force-dynamic'
 /** Authorize the caller against the target brand. Returns `{ operator, brand }`
  *  on success, or `{ error: NextResponse }` to return immediately. */
 async function authorize(brandId: string) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
-    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
-  }
-  const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
+  // R98 - caller resolved by the stable session id; role/status re-read from the DB.
+  const operator = await callerOperator()
   if (!operator) {
-    return { error: NextResponse.json({ error: 'Utilisateur introuvable' }, { status: 401 }) }
+    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
   }
   const brand = await prisma.brand.findUnique({
     where:  { id: brandId },
@@ -39,7 +32,7 @@ async function authorize(brandId: string) {
     return { error: NextResponse.json({ error: 'Marque introuvable' }, { status: 404 }) }
   }
   const isOwner = brand.operatorId === operator.id
-  const isAdmin = operator.role === 'admin'
+  const isAdmin = operator.role === 'admin' && operator.status === 'active' // R98: admin bypass requires an ACTIVE account (as checkAdmin)
   if (!isOwner && !isAdmin) {
     return { error: NextResponse.json({ error: 'Accès refusé' }, { status: 403 }) }
   }

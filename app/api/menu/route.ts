@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
+
+// R98 — the platform-wide admin view requires an ACTIVE admin account (same rule as checkAdmin).
+const isActiveAdmin = (o: { role: string; status: string }) => o.role === 'admin' && o.status === 'active'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { processDishImage, ALLOWED_IMAGE_TYPES } from '@/lib/dish-photo'
@@ -43,16 +45,6 @@ const createSchema = z.object({
   imageBase64: z.string().optional(),
   mediaType:   z.enum(ALLOWED_IMAGE_TYPES).optional(),
 })
-
-/** Resolve the calling operator from the session — null on any failure. */
-async function callerOperator() {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
-}
 
 const updateSchema = createSchema.partial().extend({ id: z.string() })
 
@@ -119,7 +111,7 @@ export async function GET(req: Request) {
       // an unknown brandId and a foreign one become indistinguishable, so the
       // route stops being an existence oracle.
       const brand = await prisma.brand.findFirst({
-        where: operator.role === 'admin'
+        where: isActiveAdmin(operator)
           ? { id: brandId }
           : { id: brandId, operatorId: operator.id },
         select: { id: true },
@@ -128,7 +120,7 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: 'Marque introuvable' }, { status: 404 })
       }
       where.brandId = brandId
-    } else if (operator.role !== 'admin') {
+    } else if (!isActiveAdmin(operator)) {
       // No brandId → bound to the caller's OWN brands. Without this the query was
       // `where: {}` with no take/skip: a single call dumped the whole platform
       // catalogue. Menu ownership is via Brand.operatorId (a MenuItem has no
@@ -147,7 +139,7 @@ export async function GET(req: Request) {
     // that branch is bounded by one operator's catalogue anyway. Net effect for the
     // single real caller (app/[locale]/menu/page.tsx — always a brandId it owns, never
     // take/skip): NO take, NO skip, response byte-identical.
-    const isUnscoped = !brandId && operator.role === 'admin'
+    const isUnscoped = !brandId && isActiveAdmin(operator)
     const takeParam  = intParam(searchParams.get('take'))
     const skipParam  = intParam(searchParams.get('skip'))
     const take       = takeParam !== null
@@ -186,7 +178,7 @@ export async function POST(req: Request) {
     const { imageBase64, mediaType, ...data } = createSchema.parse(body)
 
     const brand = await prisma.brand.findFirst({
-      where: operator.role === 'admin'
+      where: isActiveAdmin(operator)
         ? { id: data.brandId }
         : { id: data.brandId, operatorId: operator.id },
       select: { id: true },
@@ -267,7 +259,7 @@ export async function PUT(req: Request) {
       where:  { id },
       select: { id: true, brand: { select: { operatorId: true } } },
     })
-    if (!existing || (operator.role !== 'admin' && existing.brand.operatorId !== operator.id)) {
+    if (!existing || (!isActiveAdmin(operator) && existing.brand.operatorId !== operator.id)) {
       return NextResponse.json({ error: 'Plat introuvable' }, { status: 404 })
     }
 
@@ -308,7 +300,7 @@ export async function DELETE(req: Request) {
       where:  { id },
       select: { id: true, brand: { select: { operatorId: true } } },
     })
-    if (!existing || (operator.role !== 'admin' && existing.brand.operatorId !== operator.id)) {
+    if (!existing || (!isActiveAdmin(operator) && existing.brand.operatorId !== operator.id)) {
       return NextResponse.json({ error: 'Plat introuvable' }, { status: 404 })
     }
 

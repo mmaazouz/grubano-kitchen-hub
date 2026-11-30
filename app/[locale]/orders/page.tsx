@@ -1,8 +1,7 @@
-import { getServerSession } from 'next-auth'
 import { cookies } from 'next/headers'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { ESTABLISHMENT_COOKIE, pickEstablishment } from '@/lib/establishment'
 import { EmptyState, ToastProvider } from '@/components/design-system'
 import { type EstablishmentOption } from '@/components/dashboard/EstablishmentSwitcher'
@@ -33,14 +32,15 @@ interface PageData {
 }
 
 async function loadData(
-  operatorEmail: string,
+  operatorId: string,
   locale: string,
 ): Promise<PageData | null> {
   const operator = await prisma.operator.findUnique({
-    where:  { email: operatorEmail },
+    where:  { id: operatorId },
     select: {
       id:   true,
       role: true, // SEC1 — admin may publish (isActive:true); owner may not
+      status: true, // R98 — publishing (admin) requires an ACTIVE admin
       restaurants: {
         select:  { id: true, name: true, city: true, isActive: true },
         orderBy: { createdAt: 'asc' },
@@ -49,7 +49,7 @@ async function loadData(
     },
   })
 
-  const canPublish = operator?.role === 'admin'
+  const canPublish = operator?.role === 'admin' && operator?.status === 'active'
 
   // Option B (step 5): Operator.restaurants is a list; the operator picks the
   // active establishment via the header switcher (durable cookie). Absent/stale
@@ -115,9 +115,9 @@ async function loadData(
   }
 }
 
-async function loadDataSafe(email: string, locale: string): Promise<PageData | null> {
+async function loadDataSafe(operatorId: string, locale: string): Promise<PageData | null> {
   try {
-    return await loadData(email, locale)
+    return await loadData(operatorId, locale)
   } catch (err) {
     console.error('[orders page] data load failed:', err)
     return null
@@ -131,10 +131,10 @@ export default async function OrdersPage(props: {
   setRequestLocale(props.params.locale)
   const t = await getTranslations('orders')
 
-  const session = await getServerSession(authOptions)
-  const email   = session?.user?.email
+  // R98 — identity = Operator re-read by session id; the JWT e-mail is frozen at sign-in
+  const account = await resolveSessionAccount()
 
-  if (!email) {
+  if (!account.ok) {
     return (
       <div className="mx-auto max-w-xl px-5 pt-12">
         <EmptyState emoji="🔒" title={t('empty.authTitle')} description={t('empty.authDesc')} />
@@ -142,7 +142,7 @@ export default async function OrdersPage(props: {
     )
   }
 
-  const d = await loadDataSafe(email, props.params.locale)
+  const d = await loadDataSafe(account.account.id, props.params.locale)
 
   if (!d || !d.restaurant) {
     return (

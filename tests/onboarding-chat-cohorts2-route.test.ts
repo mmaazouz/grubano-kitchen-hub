@@ -50,12 +50,12 @@ const mockOperator = (role: string) =>
   db.operator.findUnique.mockImplementation(({ where }: { where: { email?: string; id?: string } }) =>
     where.email
       ? Promise.resolve({ id: 'op1', role })
-      : Promise.resolve({ id: 'op1', role, status: 'active', emailVerifiedAt: new Date(), kybStatus: null, franchisePayoutStatus: 'none' }))
+      : Promise.resolve({ id: 'op1', role, email: 'p@x.fr', status: 'active', emailVerifiedAt: new Date(), kybStatus: null, franchisePayoutStatus: 'none' }))
 
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.ONBOARDING_AI_CHAT_ENABLED = 'true'
-  session.mockResolvedValue({ user: { email: 'p@x.fr' } })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'p@x.fr' } })
   mockOperator('supplier')
   roles.readOperatorRoles.mockResolvedValue(['supplier'])
   db.supplierProfile.findUnique.mockResolvedValue({ verificationStatus: null, payoutStatus: 'none', _count: { catalogItems: 0 } })
@@ -109,7 +109,7 @@ describe('AI guardrails are identical for the 3 new cohorts (system prompt UNCHA
     for (const [param, held] of [['supplier', 'supplier'], ['prestataire', 'prestataire'], ['franchisor', 'franchise']] as const) {
       vi.clearAllMocks()
       process.env.ONBOARDING_AI_CHAT_ENABLED = 'true'
-      session.mockResolvedValue({ user: { email: 'p@x.fr' } })
+      session.mockResolvedValue({ user: { id: 'op1', email: 'p@x.fr' } })
       roles.readOperatorRoles.mockResolvedValue([held])
       mockOperator(held)
       db.supplierProfile.findUnique.mockResolvedValue({ verificationStatus: null, payoutStatus: 'none', _count: { catalogItems: 0 } })
@@ -132,7 +132,7 @@ describe('gate + owner-scoping + franchisor mapping', () => {
   it('supplier / prestataire / franchisor (via "franchise") are allowed (200), operator from SESSION', async () => {
     expect((await post({ message: 'hi', role: 'supplier' })).status).toBe(200)
     expect(llm.llmComplete.mock.calls[0][0].operatorId).toBe('op1')
-    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ email: 'p@x.fr' })
+    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ id: 'op1' }) // R98: by stable session id
   })
 
   it('a "franchise" holder requesting param "franchisor" is anchored franchisor (mapping correct)', async () => {
@@ -144,7 +144,7 @@ describe('gate + owner-scoping + franchisor mapping', () => {
 
   it('consumer (no chat cohort) → 403, no LLM', async () => {
     roles.readOperatorRoles.mockResolvedValue(['consumer'])
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer', email: 'p@x.fr', status: 'active' })
     expect((await post({ message: 'hi', role: 'supplier' })).status).toBe(403)
     expect(llm.llmComplete).not.toHaveBeenCalled()
   })

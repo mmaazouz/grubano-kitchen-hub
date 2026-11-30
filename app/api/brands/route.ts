@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { z } from 'zod'
 
 // Owner-scoped create schema. `operatorId` is NEVER read from the body — it is
@@ -20,16 +19,6 @@ const createSchema = z.object({
   restaurantId: z.string().min(1).optional().nullable(),
 })
 
-/** Resolve the calling operator from the session — null on any failure. */
-async function callerOperator() {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true, status: true },
-  })
-}
-
 // ── GET /api/brands?operatorId= ──────────────────────────────────────────────
 // READ: scope to the caller's own operatorId unless the caller is admin. An
 // anonymous request still gets 401, even on GET — partner data is private.
@@ -43,7 +32,7 @@ export async function GET(req: Request) {
 
     const { searchParams } = new URL(req.url)
     const requestedOperatorId = searchParams.get('operatorId')
-    const isAdmin = operator.role === 'admin'
+    const isAdmin = operator.role === 'admin' && operator.status === 'active' // R98: admin bypass requires an ACTIVE account (as checkAdmin)
 
     // A non-admin can only ever see their own brands, regardless of what they
     // ask for. Admin sees the requested filter, or everything if omitted.

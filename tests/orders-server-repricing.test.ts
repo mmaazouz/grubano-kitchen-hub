@@ -12,6 +12,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const { db } = vi.hoisted(() => ({
   db: {
+    // R98: the route re-reads the buyer Operator row (resolveAccountById) - DB e-mail/role are the authority.
+    operator: { findUnique: vi.fn() },
     restaurant:      { findFirst: vi.fn() },
     menuItem:        { findMany: vi.fn() },
     order:           { create: vi.fn(), update: vi.fn(), count: vi.fn() },
@@ -73,6 +75,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   delete process.env.DELIVERY_FULFILLMENT_ENABLED
   tokenMock.mockResolvedValue({ sub: 'consumer-1', email: 'c@x.fr' })
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id, email: 'c@x.fr', role: 'consumer', status: 'active', operatorRoles: [] })) // R98
   db.restaurant.findFirst.mockResolvedValue({ ...RESTO })
   db.menuItem.findMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
     where.id.in.map((id) => MENU[id]).filter(Boolean))

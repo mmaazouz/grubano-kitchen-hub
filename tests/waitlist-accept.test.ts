@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const { db } = vi.hoisted(() => ({
   db: {
+    operator:         { findUnique: vi.fn() },
     brand:            { findFirst: vi.fn() },
     adoptionWaitlist: { findFirst: vi.fn(), update: vi.fn() },
   },
@@ -39,6 +40,8 @@ const call = (body: Record<string, unknown> = { creatorDishId: 'd1' }) =>
 beforeEach(() => {
   vi.clearAllMocks()
   sessionMock.mockResolvedValue({ user: { id: 'op1', role: 'restaurant' } })
+  // R98: the role is re-read from the DB by session id (callerOperator)
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   db.brand.findFirst.mockResolvedValue({ id: 'b1', restaurant: { city: 'Lyon' } })
   db.adoptionWaitlist.findFirst.mockResolvedValue({
     id: 'w1', city: 'Lyon', offeredAt: new Date(), offerExpiresAt: new Date(Date.now() + 3_600_000),
@@ -57,6 +60,7 @@ describe('guards', () => {
 
   it('403 for a non-restaurateur role', async () => {
     sessionMock.mockResolvedValue({ user: { id: 'op1', role: 'consumer' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer', status: 'active' })
     expect((await call()).status).toBe(403)
   })
 

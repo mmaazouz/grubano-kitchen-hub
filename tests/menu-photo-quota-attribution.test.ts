@@ -60,8 +60,8 @@ const dishBody = (over: Record<string, unknown> = {}) => ({
 })
 
 const as = (id: string, role: string) => {
-  session.mockResolvedValue({ user: { email: `${id}@x.fr` } })
-  db.operator.findUnique.mockResolvedValue({ id, role })
+  session.mockResolvedValue({ user: { id, email: `${id}@x.fr` } })
+  db.operator.findUnique.mockResolvedValue({ id, role, status: 'active' })
 }
 
 /** The gateway answer for an ALLOWED photo. */

@@ -140,17 +140,48 @@ export async function consumeEmailChange(token: string): Promise<ConsumeResult> 
 
     const oldEmail = op.email
     const newEmail = op.pendingEmail
+    // R98 — the LoyaltyCustomer row is keyed by a UNIQUE e-mail with no FK to Operator. Left at the old
+    // address it would be ADOPTED by whoever registers that address next (/api/auth/register upserts by
+    // e-mail): points, ledger and order history handed to another person. The wallet therefore moves
+    // WITH the e-mail, in the SAME transaction as the operator mutation. If a wallet already exists at
+    // the new address, ownership is ambiguous → the whole change is refused ('collision'), nothing moved
+    // (a merge would be a loyalty-rule decision). No points are created, removed or recomputed.
+    let loyaltyConflict = false
     try {
-      const consumed = await prisma.operator.updateMany({
-        where: {
-          id:                      op.id,
-          pendingEmailTokenHash:   op.pendingEmailTokenHash,
-          pendingEmailTokenExpiry: { gt: new Date() },
-        },
-        data: { email: newEmail, pendingEmail: null, pendingEmailTokenHash: null, pendingEmailTokenExpiry: null },
+      const consumed = await prisma.$transaction(async (tx) => {
+        const res = await tx.operator.updateMany({
+          where: {
+            id:                      op.id,
+            pendingEmailTokenHash:   op.pendingEmailTokenHash,
+            pendingEmailTokenExpiry: { gt: new Date() },
+          },
+          data: { email: newEmail, pendingEmail: null, pendingEmailTokenHash: null, pendingEmailTokenExpiry: null },
+        })
+        if (res.count !== 1) return res.count
+        const [lcOld, lcNew] = await Promise.all([
+          tx.loyaltyCustomer.findUnique({ where: { email: oldEmail }, select: { id: true } }),
+          tx.loyaltyCustomer.findUnique({ where: { email: newEmail }, select: { id: true } }),
+        ])
+        if (lcOld && lcNew && lcOld.id !== lcNew.id) {
+          loyaltyConflict = true
+          throw new Error('loyalty_wallet_conflict') // rolls back the operator mutation too
+        }
+        if (lcOld && !lcNew) {
+          await tx.loyaltyCustomer.update({ where: { id: lcOld.id }, data: { email: newEmail } })
+        }
+        return res.count
       })
-      if (consumed.count !== 1) return { ok: false, reason: 'invalid' } // lost the race / already consumed
+      if (consumed !== 1) return { ok: false, reason: 'invalid' } // lost the race / already consumed
     } catch (e) {
+      if (loyaltyConflict) {
+        try {
+          await prisma.operator.updateMany({
+            where: { id: op.id, pendingEmailTokenHash: op.pendingEmailTokenHash },
+            data:  { pendingEmail: null, pendingEmailTokenHash: null, pendingEmailTokenExpiry: null },
+          })
+        } catch { /* non-fatal */ }
+        return { ok: false, reason: 'collision' }
+      }
       // @unique(email) backstop — the new email was taken between request and confirm.
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         // Best-effort: drop the now-unfulfillable pending so it doesn't linger (email kept).

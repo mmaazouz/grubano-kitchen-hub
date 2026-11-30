@@ -20,6 +20,8 @@ vi.mock('next-auth/jwt', () => ({ getToken: getTokenMock }))
 
 const { db } = vi.hoisted(() => ({
   db: {
+    // R98: the route re-reads the buyer Operator row (resolveAccountById) - DB e-mail/role are the authority.
+    operator: { findUnique: vi.fn() },
     // The route looks the restaurant up with findFirst (id + isActive +
     // archivedAt:null). The row now also carries the A1 commission fields
     // (null = platform defaults) read by lib/commission.
@@ -82,6 +84,7 @@ beforeEach(() => {
   process.env.DELIVERY_FULFILLMENT_ENABLED = 'true'
   vi.clearAllMocks()
   getTokenMock.mockResolvedValue({ sub: 'cust1', email: 'buyer@example.com' })
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id, email: 'buyer@example.com', role: 'consumer', status: 'active', operatorRoles: [] })) // R98
   db.restaurant.findFirst.mockResolvedValue({
     deliveryEnabled: true, pickupEnabled: true, id: 'rest1', isActive: true, deliveryFee: 1.99, minOrder: 10,
     // A1 commission fields: null = platform defaults (pickup 8 % / delivery 12 %)

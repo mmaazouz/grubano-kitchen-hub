@@ -14,9 +14,8 @@
 // forms, honest « bientôt » rows) live in <MoreClient/>. ⚠️ ZERO money on this screen —
 // « Facturation » rows are simple links to the real pages.
 
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import MoreClient, { type KybIdentity } from './MoreClient'
 
 export const dynamic = 'force-dynamic'
@@ -24,10 +23,11 @@ export const dynamic = 'force-dynamic'
 async function getKyb(): Promise<KybIdentity> {
   const empty: KybIdentity = { siren: null, officialName: null, legalForm: null, kybStatus: null, kybVerifiedAt: null, country: null }
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) return empty
+    // R98 — identity = Operator re-read by session id; the JWT e-mail is frozen at sign-in
+    const account = await resolveSessionAccount()
+    if (!account.ok) return empty
     const op = await prisma.operator.findUnique({
-      where: { email: session.user.email },
+      where: { id: account.account.id },
       // read ONLY the account-level KYB identity fields we display (no mutation)
       select: { siren: true, officialName: true, legalForm: true, kybStatus: true, kybVerifiedAt: true, country: true },
     })

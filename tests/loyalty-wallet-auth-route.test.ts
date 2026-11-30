@@ -11,7 +11,7 @@ import { NextRequest } from 'next/server'
 // A consumer reads ONLY their own wallet via the no-param session fallback.
 
 const { db, getToken, loyalty, scope } = vi.hoisted(() => ({
-  db: { loyaltyCustomer: { findUnique: vi.fn(), findFirst: vi.fn() } },
+  db: { loyaltyCustomer: { findUnique: vi.fn(), findFirst: vi.fn() }, operator: { findUnique: vi.fn() } },
   getToken: vi.fn(),
   loyalty: { centsPerPoint: vi.fn(() => 10), pointsToCents: vi.fn((p: number) => p * 10) },
   scope: { loyaltyCustomerWhereForOperator: vi.fn() },
@@ -34,6 +34,13 @@ const FENCE = { OR: [{ orders: { some: { brand: { operatorId: 'op1' } } } }] }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // R98: the route re-reads the Operator row by token.sub (resolveAccountById). This models an ACTIVE row
+  // whose id/e-mail/primary role equal what the token carried, so each scenario keeps its meaning.
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => {
+    const t = await getToken() as { sub?: string; email?: string; role?: string } | null
+    if (!t || t.sub !== where.id) return null
+    return { id: t.sub, email: t.email ?? 'adm@x.fr', role: t.role ?? 'consumer', status: 'active', operatorRoles: [] }
+  })
   db.loyaltyCustomer.findUnique.mockResolvedValue(CUSTOMER)
   db.loyaltyCustomer.findFirst.mockResolvedValue(CUSTOMER)
   scope.loyaltyCustomerWhereForOperator.mockResolvedValue(FENCE)
@@ -49,7 +56,7 @@ describe('?email= branch — authn (PII leak closed)', () => {
   })
 
   it('consumer session + ?email= (someone else) → 403, NO db read (cannot enumerate)', async () => {
-    getToken.mockResolvedValue({ role: 'consumer', email: 'me@x.fr' })
+    getToken.mockResolvedValue({ role: 'consumer', email: 'me@x.fr', sub: 'c1' })
     const res = await req('?email=victim@x.fr')
     expect(res.status).toBe(403)
     expect(db.loyaltyCustomer.findUnique).not.toHaveBeenCalled()
@@ -82,10 +89,11 @@ describe('?email= branch — tenant scoping (WP-SEC-02)', () => {
     expect(db.loyaltyCustomer.findUnique).not.toHaveBeenCalled()
   })
 
-  it('restaurant with no operator id (sub) + ?email= → 403 (cannot resolve tenant)', async () => {
+  it('restaurant with no operator id (sub) + ?email= → refused (cannot resolve tenant)', async () => {
     getToken.mockResolvedValue({ role: 'restaurant', email: 'op@x.fr' })
     const res = await req('?email=client@x.fr')
-    expect(res.status).toBe(403)
+    // R98: no stable id ⇒ the identity cannot be re-read from the DB ⇒ 401 (was 403 on the JWT role alone).
+    expect(res.status).toBe(401)
     expect(db.loyaltyCustomer.findFirst).not.toHaveBeenCalled()
   })
 
@@ -103,7 +111,7 @@ describe('?email= branch — tenant scoping (WP-SEC-02)', () => {
 
 describe('no-param branch — consumer reads own wallet via session (unchanged)', () => {
   it('consumer session, no ?email → 200, reads OWN wallet by session email (unscoped findUnique)', async () => {
-    getToken.mockResolvedValue({ role: 'consumer', email: 'me@x.fr' })
+    getToken.mockResolvedValue({ role: 'consumer', email: 'me@x.fr', sub: 'c1' })
     const res = await req()
     expect(res.status).toBe(200)
     expect(db.loyaltyCustomer.findUnique).toHaveBeenCalledWith(

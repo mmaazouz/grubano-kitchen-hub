@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/prisma'
+import { callerOperator } from '@/lib/operator-session'
 import { sniffImageType, ALLOWED_IMAGE_MEDIA, MAX_IMAGE_BYTES } from '@/lib/safe-fetch'
 import { isLogoPrefillEnabled } from '@/lib/logo-detect'
 import { uploadDishImage, type DishImageType } from '@/lib/dish-photo'
@@ -18,12 +16,6 @@ export const dynamic = 'force-dynamic'
 // UNCHANGED). Returns OUR https asset URL; the client then writes it via the EXISTING
 // PATCH /api/restaurants/[id] (no fork). Gated by ONBOARDING_AI_LOGO_PREFILL_ENABLED
 // (404 OFF). Owner-scoped (restaurant/admin). ZERO money surface.
-
-async function callerOperator(): Promise<{ id: string; role: string } | null> {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({ where: { email: session.user.email }, select: { id: true, role: true } })
-}
 
 const bodySchema = z.object({
   imageBase64: z.string().min(1),

@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { isCourierActivationEnabled } from '@/lib/logistics-account'
 import { buildLogisticsIdentity } from '@/lib/logistics-identity'
 import LogisticsShell from '@/components/portals/LogisticsShell'
@@ -23,8 +22,9 @@ type CourierStatus = 'waitlist' | 'active' | 'pending' | 'rejected' | 'suspended
 const KNOWN: readonly CourierStatus[] = ['active', 'pending', 'rejected', 'suspended']
 
 export default async function LogisticsDashboardLayout({ children }: { children: React.ReactNode }) {
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
+  // R98 — key on the account's CURRENT DB e-mail (resolved by session id), never the JWT e-mail
+  const account = await resolveSessionAccount()
+  const email  = account.ok ? account.account.email : null
   // Defence in depth — middleware already blocks unauthenticated / non-logistics.
   if (!email) redirect('/login')
 

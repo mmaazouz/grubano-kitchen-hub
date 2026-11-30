@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { z } from 'zod'
 import { processDishImage, ALLOWED_IMAGE_TYPES } from '@/lib/dish-photo'
 
@@ -31,14 +30,8 @@ const bodySchema = z.object({
 export async function POST(req: Request) {
   try {
     // ── 1. Auth ───────────────────────────────────────────────────────────────
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-    const operator = await prisma.operator.findUnique({
-      where:  { email: session.user.email },
-      select: { id: true, role: true },
-    })
+    // R98 - caller resolved by the stable session id; role/status re-read from the DB.
+    const operator = await callerOperator()
     if (!operator) {
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
@@ -58,7 +51,7 @@ export async function POST(req: Request) {
 
     // ── Owner-scope: the brand must belong to the caller (admin bypass) ───────
     const brand = await prisma.brand.findFirst({
-      where: operator.role === 'admin'
+      where: (operator.role === 'admin' && operator.status === 'active') // R98: active admin only
         ? { id: brandId }
         : { id: brandId, operatorId: operator.id },
       select: { id: true },

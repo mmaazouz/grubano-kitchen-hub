@@ -1,9 +1,8 @@
-import { getServerSession } from 'next-auth'
 import { notFound } from 'next/navigation'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
 import { Wrench, MapPin, Tags, Hourglass, ChevronRight, Sparkles, Pencil, MonitorSmartphone, Inbox, CalendarDays } from 'lucide-react'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { Link } from '@/navigation'
 import { Card, Badge, EmptyState, type BadgeTone } from '@/components/design-system'
 import RoleSwitcher from '@/components/RoleSwitcher'
@@ -54,8 +53,9 @@ export default async function PrestataireDashboardPage(props: { params: { locale
   const t = await getTranslations('prestataire')
   const d = (k: string) => t(`dashboard.${k}` as 'dashboard.welcome')
 
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
+  // R98 — key on the account's CURRENT DB e-mail (resolved by session id), never the JWT e-mail
+  const account = await resolveSessionAccount()
+  const email  = account.ok ? account.account.email : null
 
   // Defence in depth — middleware already blocks unauthenticated / non-prestataire.
   if (!email) {

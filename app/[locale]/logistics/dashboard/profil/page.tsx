@@ -1,8 +1,7 @@
 import { redirect } from 'next/navigation'
-import { getServerSession } from 'next-auth'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { isCourierActivationEnabled } from '@/lib/logistics-account'
 import LogisticsProfileForm from '@/components/logistics/LogisticsProfileForm'
 import './logistics-profil.css'
@@ -22,8 +21,9 @@ const arr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is str
 export default async function LogisticsProfilePage(props: { params: { locale: string } }) {
   setRequestLocale(props.params.locale)
 
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
+  // R98 — key on the account's CURRENT DB e-mail (resolved by session id), never the JWT e-mail
+  const account = await resolveSessionAccount()
+  const email  = account.ok ? account.account.email : null
   if (!email) redirect('/login')
 
   const p = await prisma.logisticsProfile.findUnique({ where: { email } }).catch(() => null)

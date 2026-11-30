@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { buildFranchiseIdentity } from '@/lib/franchise-identity'
 import FranchiseShell from '@/components/portals/FranchiseShell'
 
@@ -15,11 +14,12 @@ import FranchiseShell from '@/components/portals/FranchiseShell'
 export const dynamic = 'force-dynamic'
 
 export default async function FranchiseDashboardLayout({ children }: { children: React.ReactNode }) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) redirect('/franchise')
+  // R98 — identity = Operator re-read by session id (the JWT e-mail is frozen at sign-in)
+  const account = await resolveSessionAccount()
+  if (!account.ok) redirect('/franchise')
 
   const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
+    where:  { id: account.account.id },
     select: { id: true, name: true, email: true },
   })
   if (!operator) redirect('/franchise')

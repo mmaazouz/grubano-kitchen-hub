@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getToken } from 'next-auth/jwt'
+import { resolveAccountById } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { loadRefundSummariesForOrders, refundListBadge, emptyRefundSummary } from '@/lib/order-refund-summary'
 import { rateLimit } from '@/lib/rate-limit'
@@ -121,6 +122,19 @@ export async function POST(req: NextRequest) {
     if (!token.sub || claimedCartOwner !== token.sub) {
       return NextResponse.json({ error: 'cart_owner_mismatch' }, { status: 409 })
     }
+
+    // R98 — the account behind the stable id, re-read from the DB BEFORE the body is parsed
+    // and before any pricing / loyalty / promo read. The JWT e-mail is frozen at sign-in and,
+    // after an e-mail change, may be ANOTHER account's address: it must never select a
+    // loyalty wallet (spending someone else's points) nor feed the anti-self-referral check.
+    // A suspended / deleted account cannot order on a still-valid JWT. Fail-closed, no data.
+    const caller = await resolveAccountById(token.sub)
+    if (!caller.ok) {
+      const error = caller.status === 401 ? 'Authentification requise'
+        : caller.status === 503 ? 'Service momentanément indisponible' : 'Accès refusé'
+      return NextResponse.json({ error }, { status: caller.status })
+    }
+    const callerEmail = caller.account.email
 
     const body = await req.json()
     const data = createOrderSchema.parse(body)
@@ -362,7 +376,8 @@ export async function POST(req: NextRequest) {
         // creator's email. The AFFILIATE is 1:1 with an Operator, so the self-check is a
         // direct operator-id comparison (affiliate.operatorId === buyer). No email → skip
         // the creator self-check (best-effort), as before.
-        const buyerEmail = typeof token.email === 'string' ? token.email.toLowerCase() : null
+        // R98 — the buyer's CURRENT DB e-mail (never the stale JWT e-mail).
+        const buyerEmail = callerEmail.toLowerCase()
         const isSelfCreator   = !!creator && !!buyerEmail && creator.email.toLowerCase() === buyerEmail
         const isSelfAffiliate = !!affiliate && affiliate.operatorId === token.sub
         const creatorOk   = !!creator && !isSelfCreator
@@ -590,13 +605,11 @@ export async function POST(req: NextRequest) {
     if (loyaltyEligible) {
       try {
         // LoyaltyCustomer is keyed by EMAIL (its id is its own cuid, NOT the
-        // Operator id). token.email is the connected consumer's email. The cap
-        // uses the SHARED committedClaimsCents (Stripe + royalty + affiliation-on-
-        // net) computed above, so Grubano's margin stays ≥ 0 (D-A).
-        const email = typeof token.email === 'string' ? token.email : null
-        const lc = email
-          ? await prisma.loyaltyCustomer.findUnique({ where: { email }, select: { id: true, pointsBalance: true } })
-          : null
+        // Operator id). R98: the key is the consumer's CURRENT DB e-mail (resolved
+        // above from token.sub), never the JWT e-mail. The cap uses the SHARED
+        // committedClaimsCents (Stripe + royalty + affiliation-on-net) computed above, so Grubano's margin stays ≥ 0 (D-A).
+        const email = callerEmail
+        const lc = await prisma.loyaltyCustomer.findUnique({ where: { email }, select: { id: true, pointsBalance: true } })
         if (lc) {
           const r = resolveLoyaltyCredit({
             customerPointsBalance: lc.pointsBalance,

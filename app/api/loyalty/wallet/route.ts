@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { rateLimit } from '@/lib/rate-limit'
 import { centsPerPoint, pointsToCents } from '@/lib/loyalty'
 import { loyaltyCustomerWhereForOperator } from '@/lib/customer-scope'
+import { resolveAccountById } from '@/lib/session-account'
 
 const TIER_THRESHOLDS = [
   { tier: 'bronze',  min: 0,   next: 'Silver',  nextPts: 100 },
@@ -51,6 +52,25 @@ export async function GET(req: NextRequest) {
 
     const token = await getToken({ req })
 
+    // R98 — the JWT e-mail and role are frozen at sign-in: after an e-mail change the old
+    // address may belong to ANOTHER account, and a revoked/suspended role keeps its JWT.
+    // Identity = the stable id (token.sub) re-read from the DB; e-mail, primary role and
+    // status come from that row only. Fail-closed: 401 unknown id, 403 status, 503 DB error.
+    if (!explicitEmail && !token) {
+      // Unchanged contract for an anonymous consumer-mode call (no data, no DB read).
+      return NextResponse.json({ error: 'email requis' }, { status: 400 })
+    }
+    if (!token) {
+      return NextResponse.json({ error: 'Authentification requise' }, { status: 401 })
+    }
+    const caller = await resolveAccountById(token.sub)
+    if (!caller.ok) {
+      const error = caller.status === 401 ? 'Authentification requise'
+        : caller.status === 503 ? 'Service momentanément indisponible' : 'Accès refusé'
+      return NextResponse.json({ error }, { status: caller.status })
+    }
+    const account = caller.account
+
     // A restaurateur consulting an explicit ?email= is scoped to HIS OWN customers
     // (SEC — cross-tenant). Admin keeps the platform-wide view; a consumer only ever
     // reads their own wallet via the session fallback.
@@ -59,31 +79,23 @@ export async function GET(req: NextRequest) {
     if (explicitEmail) {
       // WP-SEC-01 — an explicit ?email= lookup is an OPERATOR/ADMIN action (the
       // /loyalty screen consulting a client wallet). A consumer may ONLY read their
-      // OWN wallet, via the session fallback below. Gating this closes a PII
-      // enumeration leak where any unauthenticated caller could read any consumer's
-      // points balance, tier, referral code and last-10 orders by guessing an email.
-      if (!token) {
-        return NextResponse.json({ error: 'Authentification requise' }, { status: 401 })
-      }
-      const role = typeof token.role === 'string' ? token.role : null
-      if (role !== 'restaurant' && role !== 'admin') {
+      // OWN wallet, via the session fallback below.
+      // R98 — the PRIMARY role read from the DB (same rule the JWT `role` carried — no
+      // widening to secondary OperatorRole rows). Admin additionally requires 'active'
+      // (same rule as lib/admin-guard checkAdmin).
+      const isAdmin = account.role === 'admin' && account.status === 'active'
+      const isRestaurant = account.role === 'restaurant'
+      if (!isAdmin && !isRestaurant) {
         return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
       }
       email = explicitEmail
-      // WP-SEC-02 — AUTHN alone is not enough: without tenant scoping ANY
-      // restaurateur could read ANY platform customer's wallet + cross-tenant order
-      // history by guessing an email (and use the 404/200 as an email oracle). A
-      // restaurant caller is therefore fenced to customers who ordered chez lui;
-      // admin (no operator tenant) keeps the unscoped view.
-      if (role === 'restaurant') {
-        scopeToOperatorId = typeof token.sub === 'string' ? token.sub : null
-        if (!scopeToOperatorId) {
-          return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })
-        }
-      }
+      // WP-SEC-02 — a restaurant caller is fenced to customers who ordered chez lui,
+      // by its DB id; admin (no operator tenant) keeps the unscoped view.
+      if (isRestaurant) scopeToOperatorId = account.id
     } else {
-      // No explicit email → the authenticated consumer's own wallet (session email).
-      email = typeof token?.email === 'string' ? token.email : null
+      // No explicit email → the authenticated consumer's own wallet, keyed by the
+      // CURRENT DB e-mail (never the JWT e-mail — R98).
+      email = account.email
     }
 
     if (!email) {
@@ -141,6 +153,7 @@ export async function GET(req: NextRequest) {
     // own id, which is exactly what EatShell needs to refuse a response the browser
     // attached a newer cookie to while React still believes the previous account. Additive
     // — existing callers destructure `pointsBalance`/`points_balance` and ignore the rest.
+    // (R98: equal to account.id — resolveAccountById only succeeds when the DB row's id IS token.sub.)
     const ownerId: string | null = typeof token?.sub === 'string' ? token.sub : null
 
     return NextResponse.json({

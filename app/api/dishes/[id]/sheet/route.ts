@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { checkAdmin } from '@/lib/admin-guard'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { sheetCompleteness } from '@/lib/dish-sheet'
 import { readDishSheet } from '@/lib/dish-sheet-db'
 
@@ -22,11 +22,13 @@ export const dynamic = 'force-dynamic'
 
 export async function GET(_req: Request, { params }: { params: { id: string } }) {
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+    // R98 - identity comes from the stable session id re-read in the DB. The JWT role and e-mail
+    // (frozen at sign-in) never grant the admin bypass nor key the creator-profile lookup.
+    const account = await resolveSessionAccount()
+    if (!account.ok) {
+      if (account.status === 503) return NextResponse.json({ error: 'Service momentanément indisponible' }, { status: 503 })
+      return NextResponse.json({ error: 'Non autorisé' }, { status: account.status === 403 ? 403 : 401 })
     }
-    const user = session.user as { id?: string; role?: string; email?: string | null }
 
     // Explicit select (NO sheet here — the tolerant reader fetches it) so this
     // route survives the pre-db-push window like everything else.
@@ -40,24 +42,24 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     if (!dish) return NextResponse.json({ error: 'Recette introuvable' }, { status: 404 })
 
     // ── D1 access check ──────────────────────────────────────────────────────
-    let allowed = user.role === 'admin'
+    let allowed = (await checkAdmin()).ok
 
     // The creator owns the asset.
-    if (!allowed && user.email) {
+    if (!allowed) {
       const creator = await prisma.creator.findUnique({
-        where:  { email: user.email },
+        where:  { email: account.account.email },
         select: { id: true },
       })
       if (creator && creator.id === dish.creatorId) allowed = true
     }
 
     // A restaurateur with an adoption (active OR ended) of THIS recipe.
-    if (!allowed && user.id) {
+    if (!allowed) {
       const adoption = await prisma.dishAdoption.findFirst({
         where: {
           creatorDishId: dish.id,
           status:        { in: ['active', 'ended'] },
-          brand:         { operatorId: user.id },
+          brand:         { operatorId: account.account.id },
         },
         select: { id: true },
       })

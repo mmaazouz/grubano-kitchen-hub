@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { z } from 'zod'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -33,15 +32,6 @@ const bodySchema = z.object({
   sourceBrandId:      z.string().min(1),
   targetRestaurantId: z.string().min(1),
 })
-
-async function callerOperator() {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
-}
 
 export async function POST(req: Request) {
   try {

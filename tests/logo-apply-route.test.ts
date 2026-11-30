@@ -30,8 +30,8 @@ const TEXT_B64 = Buffer.from('this is not an image').toString('base64')
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.ONBOARDING_AI_LOGO_PREFILL_ENABLED = 'true'
-  session.mockResolvedValue({ user: { email: 'r@x.fr' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'r@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   upload.mockResolvedValue('https://res.cloudinary.com/grubano/image/upload/c_fill/logo.png')
 })
 afterEach(() => { delete process.env.ONBOARDING_AI_LOGO_PREFILL_ENABLED })
@@ -45,8 +45,8 @@ describe('gating + owner-scoping', () => {
   it('no session → 401; non-restaurant → 403 (no upload)', async () => {
     session.mockResolvedValue(null)
     expect((await post({ imageBase64: PNG_B64, mediaType: 'image/png' })).status).toBe(401)
-    session.mockResolvedValue({ user: { email: 'c@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer' })
+    session.mockResolvedValue({ user: { id: 'c1', email: 'c@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer', status: 'active' })
     expect((await post({ imageBase64: PNG_B64, mediaType: 'image/png' })).status).toBe(403)
     expect(upload).not.toHaveBeenCalled()
   })

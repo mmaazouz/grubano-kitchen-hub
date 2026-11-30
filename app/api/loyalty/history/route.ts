@@ -4,6 +4,7 @@ import type { NextRequest } from 'next/server'
 import { getToken } from 'next-auth/jwt'
 import { prisma } from '@/lib/prisma'
 import { centsPerPoint, pointsToCents } from '@/lib/loyalty'
+import { resolveAccountById } from '@/lib/session-account'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/loyalty/history  — the connected consumer's points ledger (L2).
@@ -33,10 +34,19 @@ export async function GET(req: NextRequest) {
     // another customer's full points ledger). No operator/admin use-case exists
     // for this route, so there is no blessed ?email mode (unlike the wallet).
     const token = await getToken({ req })
-    const email = typeof token?.email === 'string' ? token.email : null
-    if (!email) {
+    if (!token) {
       return NextResponse.json({ error: 'Authentification requise' }, { status: 401 })
     }
+    // R98 — the JWT e-mail is frozen at sign-in and may now belong to ANOTHER account.
+    // The ledger is keyed by the CURRENT DB e-mail of the stable id (token.sub), with the
+    // account status re-checked. Fail-closed: 401 / 403 / 503, never a JWT-e-mail fallback.
+    const caller = await resolveAccountById(token.sub)
+    if (!caller.ok) {
+      const error = caller.status === 401 ? 'Authentification requise'
+        : caller.status === 503 ? 'Service momentanément indisponible' : 'Accès refusé'
+      return NextResponse.json({ error }, { status: caller.status })
+    }
+    const email = caller.account.email
 
     // NaN-safe parsing: a malformed ?take=abc / ?skip=abc must fall back to the
     // defaults, never reach Prisma as NaN (which would 500 the route). Floor too

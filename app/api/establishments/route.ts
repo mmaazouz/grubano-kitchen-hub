@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import { cookies } from 'next/headers'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { ESTABLISHMENT_COOKIE, pickEstablishment } from '@/lib/establishment'
 
 // ── GET /api/establishments ───────────────────────────────────────────────────
@@ -15,17 +14,10 @@ export const dynamic = 'force-dynamic'
 
 export async function GET() {
   try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-
-    const operator = await prisma.operator.findUnique({
-      where:  { email: session.user.email },
-      select: { id: true, role: true },
-    })
+    // R98 - caller resolved by the stable session id; role/status re-read from the DB.
+    const operator = await callerOperator()
     if (!operator) {
-      return NextResponse.json({ error: 'Utilisateur introuvable' }, { status: 401 })
+      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
     if (!['restaurant', 'admin'].includes(operator.role)) {
       return NextResponse.json({ error: 'Accès refusé' }, { status: 403 })

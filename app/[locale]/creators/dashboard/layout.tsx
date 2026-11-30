@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { readCreatorRoles, DEFAULT_ROLES } from '@/lib/creator-roles'
 import { buildCreatorIdentity } from '@/lib/creator-identity'
 import CreatorShell from '@/components/portals/CreatorShell'
@@ -17,18 +16,19 @@ import CreatorShell from '@/components/portals/CreatorShell'
 export const dynamic = 'force-dynamic'
 
 export default async function CreatorDashboardLayout({ children }: { children: React.ReactNode }) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) redirect('/creators')
+  // R98 — identity = Operator re-read by session id (the JWT e-mail is frozen at sign-in)
+  const account = await resolveSessionAccount()
+  if (!account.ok) redirect('/creators')
 
   const creator = await prisma.creator.findUnique({
-    where:  { email: session.user.email },
+    where:  { email: account.account.email },
     select: { id: true, name: true, referralLinkSlug: true, referralCode: true },
   })
 
   const roles = creator ? await readCreatorRoles(creator.id) : { ...DEFAULT_ROLES }
   const identity = buildCreatorIdentity({
     name:  creator?.name ?? null,
-    email: session.user.email,
+    email: account.account.email,
     slug:  creator?.referralLinkSlug ?? creator?.referralCode?.toLowerCase() ?? null,
   })
 

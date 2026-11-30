@@ -1,7 +1,6 @@
-import { getServerSession } from 'next-auth'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { EmptyState } from '@/components/design-system'
 import SupplierShell from '@/components/supplier/SupplierShell'
 import { buildSupplierIdentity } from '@/lib/supplier-identity'
@@ -20,8 +19,9 @@ export default async function SupplierCopilotePage(props: { params: { locale: st
   const t  = await getTranslations('supplierCopilot')
   const ts = await getTranslations('supplier')
 
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
+  // R98 — key on the account's CURRENT DB e-mail (resolved by session id), never the JWT e-mail
+  const account = await resolveSessionAccount()
+  const email  = account.ok ? account.account.email : null
   if (!email) {
     return <div className="mx-auto max-w-xl px-5 pt-12"><EmptyState emoji="🔒" title={ts('noProfileTitle')} description={ts('noProfileBody')} /></div>
   }

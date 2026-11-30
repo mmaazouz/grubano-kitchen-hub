@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { getTranslations } from 'next-intl/server'
 import { z } from 'zod'
-import { authOptions } from '@/lib/auth'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { prisma } from '@/lib/prisma'
 import { readOperatorRoles } from '@/lib/operator-roles'
 import { getAffiliateByOperator } from '@/lib/affiliate-account'
@@ -60,13 +59,6 @@ const HELD_ROLE_FOR: Record<AnchorRole, string> = {
 // NB: the franchisor cohort is admitted via its held role string 'franchise' (not 'franchisor').
 const CHAT_ROLES = ['restaurant', 'admin', 'affiliate', 'creator', 'supplier', 'prestataire', 'franchise']
 
-async function callerOperator(): Promise<{ id: string; role: string; email: string } | null> {
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
-  if (!email) return null
-  const op = await prisma.operator.findUnique({ where: { email }, select: { id: true, role: true } })
-  return op ? { id: op.id, role: op.role, email } : null
-}
 
 export async function GET() {
   return NextResponse.json({ enabled: isOnboardingChatEnabled() })
@@ -236,8 +228,15 @@ export async function POST(req: Request) {
   // Owner-scoped: an authenticated partner. The operator is resolved from the SESSION (email →
   // Operator), never from a client-supplied id → no IDOR, and ONLY this partner's own onboarding
   // context ever reaches the model.
-  const operator = await callerOperator()
-  if (!operator) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+  // R98 - the operator comes from the stable session id re-read in the DB (status checked); the
+  // e-mail used by the creator / supplier / prestataire profile lookups is the CURRENT DB e-mail,
+  // never the JWT one (which can now belong to another account).
+  const resolved = await resolveSessionAccount()
+  if (!resolved.ok) {
+    if (resolved.status === 503) return NextResponse.json({ error: 'Service momentanément indisponible' }, { status: 503 })
+    return NextResponse.json({ error: resolved.status === 403 ? 'Accès refusé' : 'Non autorisé' }, { status: resolved.status })
+  }
+  const operator = { id: resolved.account.id, role: resolved.account.role, email: resolved.account.email }
 
   // The chat serves the onboarding cohorts (restaurant/affiliate/creator) + admin. Gate on the
   // ROLE SET (primary + cumulative), so a multi-role partner on any of their dashboards is allowed.

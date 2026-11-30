@@ -39,8 +39,8 @@ const post = (body: unknown) => POST(new Request('http://x/api/onboarding/chat',
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.ONBOARDING_AI_CHAT_ENABLED = 'true'
-  session.mockResolvedValue({ user: { email: 'r@x.fr' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active', emailVerifiedAt: new Date() })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'r@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', email: 'r@x.fr', status: 'active', emailVerifiedAt: new Date() })
   roles.readOperatorRoles.mockResolvedValue(['restaurant'])
   db.brand.findFirst.mockResolvedValue({ id: 'b1' })
   db.restaurant.findFirst.mockResolvedValue({ id: 'r1', isActive: false, stripeAccountStatus: null })
@@ -70,8 +70,8 @@ describe('POST — gating + owner-scoping (no LLM until authorised)', () => {
   it('no session → 401; role set with no chat-cohort (consumer) → 403 (no LLM)', async () => {
     session.mockResolvedValue(null)
     expect((await post({ message: 'hi' })).status).toBe(401)
-    session.mockResolvedValue({ user: { email: 'c@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer' })
+    session.mockResolvedValue({ user: { id: 'c1', email: 'c@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer', email: 'c@x.fr', status: 'active' })
     roles.readOperatorRoles.mockResolvedValue(['consumer']) // Agent 101: gate is on the role SET
     expect((await post({ message: 'hi' })).status).toBe(403)
     expect(llm.llmComplete).not.toHaveBeenCalled()
@@ -104,8 +104,8 @@ describe('POST — grounded gateway call, owner-scoped, ephemeral', () => {
 
   it('owner-scoped: operator comes from the SESSION email, never from the body (no IDOR)', async () => {
     await post({ message: 'hi', operatorId: 'op_VICTIM', userId: 'op_VICTIM' } as Record<string, unknown>)
-    // first lookup keys off the session email; the second off the resolved id — never the body.
-    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ email: 'r@x.fr' })
+    // R98: every lookup keys off the stable session id — never the body.
+    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ id: 'op1' }) // R98: by stable session id
     expect(llm.llmComplete.mock.calls[0][0].operatorId).toBe('op1')
   })
 

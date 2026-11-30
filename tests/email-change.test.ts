@@ -17,6 +17,9 @@ const db = vi.hoisted(() => ({
   prestataireProfile: { findUnique: vi.fn() },
   creator:            { findUnique: vi.fn() },
   account:            { findFirst: vi.fn() },
+  // R98 — the loyalty wallet moves with the e-mail inside one interactive transaction.
+  loyaltyCustomer:    { findUnique: vi.fn(), update: vi.fn() },
+  $transaction:       vi.fn(),
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
@@ -64,6 +67,9 @@ beforeEach(() => {
   db.prestataireProfile.findUnique.mockResolvedValue(null)
   db.creator.findUnique.mockResolvedValue(null)
   db.account.findFirst.mockResolvedValue(null)
+  db.loyaltyCustomer.findUnique.mockResolvedValue(null)
+  db.loyaltyCustomer.update.mockResolvedValue({})
+  db.$transaction.mockImplementation(async (fn: (t: typeof db) => unknown) => fn(db))
   ;(getServerSession as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ user: { id: 'op1' } })
   otp.issueEmailOtp.mockResolvedValue({ ok: true, code: '123456' })
   otp.verifyEmailOtp.mockResolvedValue(true)
@@ -340,5 +346,49 @@ describe('source-scan: verifyEmailOtp DIRECT (no inert requireStepUp), no money,
   it('lib/email-otp.ts still declares exactly the original 4 OtpPurpose values (NOT modified)', () => {
     const c = read('lib/email-otp.ts')
     expect(c).toContain("export type OtpPurpose = 'login' | 'stepup:withdraw' | 'stepup:bank' | 'stepup:email_change'")
+  })
+})
+
+// ══ R98 — the loyalty wallet follows the e-mail (no inheritance by the next owner of the old address) ══
+describe('R98 consumeEmailChange — LoyaltyCustomer moves atomically with the e-mail', () => {
+  const secret = 'deadbeef'
+  const armToken = () => db.operator.findUnique.mockResolvedValueOnce({
+    id: 'op1', email: 'old@x.com', pendingEmail: 'new@x.com',
+    pendingEmailTokenHash: sha256(secret), pendingEmailTokenExpiry: future(),
+  })
+  const lcBy = (map: Record<string, { id: string } | null>) =>
+    db.loyaltyCustomer.findUnique.mockImplementation(async ({ where }: { where: { email: string } }) => map[where.email] ?? null)
+
+  it('wallet at the old address → re-keyed to the new address in the SAME transaction', async () => {
+    armToken(); lcBy({ 'old@x.com': { id: 'lcA' } })
+    expect(await consumeEmailChange(`op1.${secret}`)).toEqual({ ok: true, oldEmail: 'old@x.com', newEmail: 'new@x.com' })
+    expect(db.$transaction).toHaveBeenCalledTimes(1)
+    expect(db.loyaltyCustomer.update).toHaveBeenCalledWith({ where: { id: 'lcA' }, data: { email: 'new@x.com' } })
+  })
+
+  it('no wallet → e-mail changed, nothing else written', async () => {
+    armToken(); lcBy({})
+    expect((await consumeEmailChange(`op1.${secret}`)).ok).toBe(true)
+    expect(db.loyaltyCustomer.update).not.toHaveBeenCalled()
+  })
+
+  it('wallets at BOTH addresses → ambiguous ownership → collision, transaction aborted, nothing moved', async () => {
+    armToken(); lcBy({ 'old@x.com': { id: 'lcA' }, 'new@x.com': { id: 'lcX' } })
+    db.$transaction.mockImplementationOnce(async (fn: (t: typeof db) => unknown) => fn(db)) // throws inside
+    expect(await consumeEmailChange(`op1.${secret}`)).toEqual({ ok: false, reason: 'collision' })
+    expect(db.loyaltyCustomer.update).not.toHaveBeenCalled()
+  })
+
+  it('lost race (count 0) → invalid, wallet untouched', async () => {
+    armToken(); lcBy({ 'old@x.com': { id: 'lcA' } })
+    db.operator.updateMany.mockResolvedValueOnce({ count: 0 })
+    expect(await consumeEmailChange(`op1.${secret}`)).toEqual({ ok: false, reason: 'invalid' })
+    expect(db.loyaltyCustomer.update).not.toHaveBeenCalled()
+  })
+
+  it('wallet move fails (DB error) → the whole change fails, never a half-moved identity', async () => {
+    armToken(); lcBy({ 'old@x.com': { id: 'lcA' } })
+    db.loyaltyCustomer.update.mockRejectedValueOnce(new Error('db down'))
+    expect(await consumeEmailChange(`op1.${secret}`)).toEqual({ ok: false, reason: 'invalid' })
   })
 })

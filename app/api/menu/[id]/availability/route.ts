@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 
 // ── /api/menu/[id]/availability ───────────────────────────────────────────────
 // Stock-out toggle for a single menu item. Operator-only.
@@ -24,17 +23,10 @@ const AvailabilityInput = z.object({
 // Confirm the session user owns the brand the menu item belongs to (or is
 // admin). Returns the operator id on success, or a NextResponse to return.
 async function authorize(menuItemId: string) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
-    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
-  }
-
-  const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
+  // R98 - caller resolved by the stable session id; role/status re-read from the DB.
+  const operator = await callerOperator()
   if (!operator) {
-    return { error: NextResponse.json({ error: 'Utilisateur introuvable' }, { status: 401 }) }
+    return { error: NextResponse.json({ error: 'Non autorisé' }, { status: 401 }) }
   }
 
   const menuItem = await prisma.menuItem.findUnique({
@@ -46,7 +38,7 @@ async function authorize(menuItemId: string) {
   }
 
   const isOwner = menuItem.brand.operatorId === operator.id
-  const isAdmin = operator.role === 'admin'
+  const isAdmin = operator.role === 'admin' && operator.status === 'active' // R98: admin bypass requires an ACTIVE account
   // 404 (not 403) cross-tenant: don't confirm a foreign dish's existence (WP-SEC-02).
   if (!isOwner && !isAdmin) {
     return { error: NextResponse.json({ error: 'Plat introuvable' }, { status: 404 }) }

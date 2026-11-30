@@ -65,6 +65,8 @@ beforeEach(() => {
 describe('GET /api/dishes/[id]/sheet — the D1 server lock', () => {
   it('404 for a restaurateur WITHOUT any adoption of the recipe', async () => {
     sessionMock.mockResolvedValue({ user: { id: 'op-stranger', role: 'restaurant', email: 'resto@x.fr' } })
+    // R98: caller re-read by id in the DB
+    db.operator.findUnique.mockResolvedValue({ id: 'op-stranger', email: 'resto@x.fr', role: 'restaurant', status: 'active', operatorRoles: [] })
     const res = await getSheet()
     expect(res.status).toBe(404) // never reveals the asset exists
   })
@@ -89,12 +91,14 @@ describe('GET /api/dishes/[id]/sheet — the D1 server lock', () => {
 
   it('200 for the CREATOR of the recipe', async () => {
     sessionMock.mockResolvedValue({ user: { id: 'op-creator', role: 'creator', email: 'chef@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'op-creator', email: 'chef@x.fr', role: 'creator', status: 'active', operatorRoles: [] })
     db.creator.findUnique.mockResolvedValue({ id: 'c1' }) // matches dish.creatorId
     expect((await getSheet()).status).toBe(200)
   })
 
   it('200 for an admin', async () => {
     sessionMock.mockResolvedValue({ user: { id: 'adm', role: 'admin', email: 'a@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'adm', email: 'a@x.fr', role: 'admin', status: 'active', operatorRoles: [], name: 'A' })
     expect((await getSheet()).status).toBe(200)
   })
 

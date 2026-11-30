@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const { db } = vi.hoisted(() => ({
   db: {
+    operator:           { findUnique: vi.fn() }, // R98: resolveAccountById(token.sub)
     loyaltyCustomer:    { findUnique: vi.fn() },
     loyaltyTransaction: { findMany: vi.fn(), count: vi.fn() },
   },
@@ -25,7 +26,8 @@ const call = (url = 'https://app.grubano.com/api/loyalty/history') =>
 
 beforeEach(() => {
   vi.clearAllMocks()
-  tokenMock.mockResolvedValue({ email: 'client@example.com' })
+  tokenMock.mockResolvedValue({ sub: 'c1', email: 'client@example.com' })
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id, email: 'client@example.com', role: 'consumer', status: 'active', operatorRoles: [] })) // R98
   db.loyaltyCustomer.findUnique.mockResolvedValue({ id: 'lc1', pointsBalance: 240 })
   db.loyaltyTransaction.findMany.mockResolvedValue([
     { id: 't1', type: 'earn',   points: 14,   orderId: 'order_abc123def', createdAt: new Date('2026-06-12') },

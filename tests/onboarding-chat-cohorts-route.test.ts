@@ -44,13 +44,13 @@ const content = () => llm.llmComplete.mock.calls[0][0].content as string
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.ONBOARDING_AI_CHAT_ENABLED = 'true'
-  session.mockResolvedValue({ user: { email: 'p@x.fr' } })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'p@x.fr' } })
   // by-email (callerOperator) vs by-id (buildAnchorContext) — return a superset both times.
   db.operator.findUnique.mockImplementation(({ where }: { where: { email?: string; id?: string } }) =>
     where.email
       ? Promise.resolve({ id: 'op1', role: 'affiliate' })
       : Promise.resolve({
-          id: 'op1', role: 'affiliate', status: 'active', emailVerifiedAt: new Date(),
+          id: 'op1', role: 'affiliate', email: 'p@x.fr', status: 'active', emailVerifiedAt: new Date(),
           affiliatePayoutStatus: null, registeredAddress: null, taxId: null, taxIdCountry: null, sellerType: null, dateOfBirth: null,
         }))
   roles.readOperatorRoles.mockResolvedValue(['affiliate'])
@@ -78,7 +78,7 @@ describe('role-aware anchoring — grounded on the SURFACE role, NUMBER-FREE', (
     roles.readOperatorRoles.mockResolvedValue(['creator'])
     db.operator.findUnique.mockImplementation(({ where }: { where: { email?: string; id?: string } }) =>
       where.email ? Promise.resolve({ id: 'op1', role: 'creator' })
-                  : Promise.resolve({ id: 'op1', role: 'creator', status: 'active', emailVerifiedAt: new Date() }))
+                  : Promise.resolve({ id: 'op1', role: 'creator', email: 'p@x.fr', status: 'active', emailVerifiedAt: new Date() }))
     expect((await post({ message: 'comment compléter mon profil ?', role: 'creator' })).status).toBe(200)
     const c = content()
     expect(c).toContain('steps.creatorProfile.title')
@@ -90,7 +90,7 @@ describe('role-aware anchoring — grounded on the SURFACE role, NUMBER-FREE', (
     roles.readOperatorRoles.mockResolvedValue(['restaurant'])
     db.operator.findUnique.mockImplementation(({ where }: { where: { email?: string; id?: string } }) =>
       where.email ? Promise.resolve({ id: 'op1', role: 'restaurant' })
-                  : Promise.resolve({ id: 'op1', role: 'restaurant', status: 'active', emailVerifiedAt: new Date() }))
+                  : Promise.resolve({ id: 'op1', role: 'restaurant', email: 'p@x.fr', status: 'active', emailVerifiedAt: new Date() }))
     db.brand.findFirst.mockResolvedValue({ id: 'b1' })
     db.restaurant.findFirst.mockResolvedValue({ id: 'r1', isActive: false, stripeAccountStatus: null })
     await post({ message: 'comment ajouter un plat ?' })
@@ -104,11 +104,11 @@ describe('AI guardrails are identical for every cohort (system prompt UNCHANGED)
     for (const role of ['affiliate', 'creator'] as const) {
       vi.clearAllMocks()
       process.env.ONBOARDING_AI_CHAT_ENABLED = 'true'
-      session.mockResolvedValue({ user: { email: 'p@x.fr' } })
+      session.mockResolvedValue({ user: { id: 'op1', email: 'p@x.fr' } })
       roles.readOperatorRoles.mockResolvedValue([role])
       db.operator.findUnique.mockImplementation(({ where }: { where: { email?: string; id?: string } }) =>
         where.email ? Promise.resolve({ id: 'op1', role })
-                    : Promise.resolve({ id: 'op1', role, status: 'active', emailVerifiedAt: new Date() }))
+                    : Promise.resolve({ id: 'op1', role, email: 'p@x.fr', status: 'active', emailVerifiedAt: new Date() }))
       aff.getAffiliateByOperator.mockResolvedValue({ id: 'aff1', status: 'active' })
       db.creator.findUnique.mockResolvedValue({ id: 'cr1', bio: 'x', payoutStatus: null })
       intl.getTranslations.mockResolvedValue((k: string) => k)
@@ -128,12 +128,12 @@ describe('gate allows the cohorts + owner-scoped', () => {
   it('affiliate + creator role sets are allowed (200); operator from SESSION (no IDOR)', async () => {
     expect((await post({ message: 'hi', role: 'affiliate' })).status).toBe(200)
     expect(llm.llmComplete.mock.calls[0][0].operatorId).toBe('op1')
-    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ email: 'p@x.fr' })
+    expect(db.operator.findUnique.mock.calls[0][0].where).toEqual({ id: 'op1' }) // R98: by stable session id
   })
 
   it('a role set without any chat cohort (consumer) → 403, no LLM', async () => {
     roles.readOperatorRoles.mockResolvedValue(['consumer'])
-    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'consumer', email: 'p@x.fr', status: 'active' })
     expect((await post({ message: 'hi', role: 'affiliate' })).status).toBe(403)
     expect(llm.llmComplete).not.toHaveBeenCalled()
   })
@@ -142,7 +142,7 @@ describe('gate allows the cohorts + owner-scoped', () => {
     roles.readOperatorRoles.mockResolvedValue(['restaurant'])
     db.operator.findUnique.mockImplementation(({ where }: { where: { email?: string; id?: string } }) =>
       where.email ? Promise.resolve({ id: 'op1', role: 'restaurant' })
-                  : Promise.resolve({ id: 'op1', role: 'restaurant', status: 'active', emailVerifiedAt: new Date() }))
+                  : Promise.resolve({ id: 'op1', role: 'restaurant', email: 'p@x.fr', status: 'active', emailVerifiedAt: new Date() }))
     db.brand.findFirst.mockResolvedValue({ id: 'b1' })
     db.restaurant.findFirst.mockResolvedValue({ id: 'r1', isActive: false, stripeAccountStatus: null })
     await post({ message: 'hi', role: 'affiliate' }) // requests affiliate but only holds restaurant

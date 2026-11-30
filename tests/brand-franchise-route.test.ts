@@ -27,8 +27,8 @@ const OWNED = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getSession.mockResolvedValue({ user: { email: 'owner@x' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  getSession.mockResolvedValue({ user: { id: 'op1', email: 'owner@x' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   db.brand.findUnique.mockResolvedValue(OWNED)
   db.brand.update.mockResolvedValue({ ...OWNED, openToFranchise: true })
 })
@@ -59,13 +59,13 @@ describe('PATCH /api/brands/[id] — franchise conditions', () => {
   })
 
   it('non-owner (different operator, not admin) → 403, no update (no IDOR)', async () => {
-    db.operator.findUnique.mockResolvedValue({ id: 'op2', role: 'restaurant' })
+    db.operator.findUnique.mockResolvedValue({ id: 'op2', role: 'restaurant', status: 'active' })
     expect((await patch('b1', { royaltyPct: 0.08 })).status).toBe(403)
     expect(db.brand.update).not.toHaveBeenCalled()
   })
 
   it('admin may edit any brand', async () => {
-    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin' })
+    db.operator.findUnique.mockResolvedValue({ id: 'admin1', role: 'admin', status: 'active' })
     expect((await patch('b1', { royaltyPct: 0.07 })).status).toBe(200)
   })
 

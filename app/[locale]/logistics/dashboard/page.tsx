@@ -1,7 +1,6 @@
-import { getServerSession } from 'next-auth'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { isCourierActivationEnabled } from '@/lib/logistics-account'
 import { Link } from '@/navigation'
 import CourierJustificatifs from '@/components/logistics/CourierJustificatifs'
@@ -34,8 +33,9 @@ export default async function LogisticsDashboardPage(props: { params: { locale: 
   const t = await getTranslations('business.logistics')
   const d = (k: string) => t(`dashboard.${k}` as 'dashboard.welcome')
 
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
+  // R98 — key on the account's CURRENT DB e-mail (resolved by session id), never the JWT e-mail
+  const account = await resolveSessionAccount()
+  const email  = account.ok ? account.account.email : null
 
   if (!email) {
     return (

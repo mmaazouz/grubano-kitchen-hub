@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
-import { authOptions } from '@/lib/auth'
+import { callerOperator } from '@/lib/operator-session'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 
@@ -26,19 +25,10 @@ const RESERVED_NORM = new Set(RESERVED.map(norm))
 
 const ALLOWED_ROLES = ['restaurant', 'admin']
 
-async function callerOperator() {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) return null
-  return prisma.operator.findUnique({
-    where:  { email: session.user.email },
-    select: { id: true, role: true },
-  })
-}
-
 /** True if the caller owns the brand (admin bypass). */
-async function ownsBrand(operator: { id: string; role: string }, brandId: string) {
+async function ownsBrand(operator: { id: string; role: string; status: string }, brandId: string) {
   const brand = await prisma.brand.findFirst({
-    where: operator.role === 'admin' ? { id: brandId } : { id: brandId, operatorId: operator.id },
+    where: (operator.role === 'admin' && operator.status === 'active') ? { id: brandId } : { id: brandId, operatorId: operator.id },
     select: { id: true },
   })
   return brand !== null
@@ -119,13 +109,13 @@ export async function POST(req: Request) {
 }
 
 // Shared: fetch a category + its owning operator, enforcing ownership.
-async function authorizeCategory(operator: { id: string; role: string }, id: string) {
+async function authorizeCategory(operator: { id: string; role: string; status: string }, id: string) {
   const existing = await prisma.category.findUnique({
     where:  { id },
     select: { id: true, name: true, brandId: true, brand: { select: { operatorId: true } } },
   })
   if (!existing) return { error: NextResponse.json({ error: 'Catégorie introuvable' }, { status: 404 }) }
-  if (operator.role !== 'admin' && existing.brand.operatorId !== operator.id) {
+  if (!(operator.role === 'admin' && operator.status === 'active') && existing.brand.operatorId !== operator.id) {
     return { error: NextResponse.json({ error: 'Catégorie non autorisée' }, { status: 403 }) }
   }
   return { existing }

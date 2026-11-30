@@ -1,9 +1,8 @@
-import { getServerSession } from 'next-auth'
 import { redirect } from 'next/navigation'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
 import { Link } from '@/navigation'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { readOperatorRoles } from '@/lib/operator-roles'
 import { getOperatorCompanyIdentity } from '@/lib/operator-identity'
 import { isAffiliateEnabled } from '@/lib/affiliate-account'
@@ -54,12 +53,13 @@ const ACTIVITY_META: Record<AddableActivity, {
 export default async function AddActivityPage({ params }: { params: { locale: string } }) {
   setRequestLocale(params.locale)
 
-  const session = await getServerSession(authOptions)
-  const email = session?.user?.email
-  if (!email) redirect('/auth/magic')
+  // R98 — identity = Operator re-read by session id; the JWT e-mail is frozen at sign-in
+  const account = await resolveSessionAccount()
+  if (!account.ok) redirect('/auth/magic')
+  const email = account.account.email
 
   const operator = await prisma.operator.findUnique({
-    where:  { email },
+    where:  { id: account.account.id },
     select: { id: true, role: true },
   })
   if (!operator) redirect('/auth/magic')

@@ -35,8 +35,8 @@ const URL_OK = 'https://chez-luigi.fr'
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.ONBOARDING_AI_SITE_PREFILL_ENABLED = 'true'
-  session.mockResolvedValue({ user: { email: 'r@x.fr' } })
-  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant' })
+  session.mockResolvedValue({ user: { id: 'op1', email: 'r@x.fr' } })
+  db.operator.findUnique.mockResolvedValue({ id: 'op1', role: 'restaurant', status: 'active' })
   safeFetch.fetchSiteText.mockResolvedValue('Chez Luigi — pizzeria italienne à Lyon. Pizzas au feu de bois.')
   llm.llmComplete.mockResolvedValue({ text: JSON.stringify({
     name: 'Chez Luigi', description: 'Pizzeria italienne au feu de bois.', cuisine: ['italien', 'pizza'],
@@ -65,8 +65,8 @@ describe('POST — gating + owner-scoping', () => {
   it('no session → 401; non-restaurant role → 403 (no fetch, no LLM)', async () => {
     session.mockResolvedValue(null)
     expect((await post({ url: URL_OK })).status).toBe(401)
-    session.mockResolvedValue({ user: { email: 'c@x.fr' } })
-    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer' })
+    session.mockResolvedValue({ user: { id: 'c1', email: 'c@x.fr' } })
+    db.operator.findUnique.mockResolvedValue({ id: 'c1', role: 'consumer', status: 'active' })
     expect((await post({ url: URL_OK })).status).toBe(403)
     expect(safeFetch.fetchSiteText).not.toHaveBeenCalled()
     expect(llm.llmComplete).not.toHaveBeenCalled()

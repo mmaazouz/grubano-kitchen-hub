@@ -49,7 +49,14 @@ export async function resolveSessionAccount(opts: { role?: string } = {}): Promi
   } catch {
     return { ok: false, status: 503 }
   }
-  const id = readSessionId(session)
+  return resolveAccountById((session as { user?: { id?: unknown } } | null | undefined)?.user?.id, opts)
+}
+
+// R98 — same resolution for routes authenticated by `getToken({ req })` (pass `token.sub`,
+// the stable Operator id). The JWT e-mail / role / roles are NEVER read: the caller receives
+// the CURRENT DB e-mail, primary role, role set and status, or a fail-closed refusal.
+export async function resolveAccountById(rawId: unknown, opts: { role?: string } = {}): Promise<SessionAccountResult> {
+  const id = readSessionId({ user: { id: rawId } })
   if (!id) return { ok: false, status: 401 }
 
   let op: {

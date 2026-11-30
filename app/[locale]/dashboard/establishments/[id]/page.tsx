@@ -1,8 +1,7 @@
 import { redirect } from 'next/navigation'
-import { getServerSession } from 'next-auth'
 import { setRequestLocale } from 'next-intl/server'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { resolveSessionAccount } from '@/lib/session-account'
 import { EmptyState } from '@/components/design-system'
 import EstablishmentHub from '@/components/hub/EstablishmentHub'
 
@@ -20,13 +19,14 @@ export default async function EstablishmentHubPage(props: {
 }) {
   setRequestLocale(props.params.locale)
 
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.email) {
+  // R98 — identity = Operator re-read by session id (the JWT e-mail is frozen at sign-in)
+  const account = await resolveSessionAccount()
+  if (!account.ok) {
     redirect('/auth/magic')
   }
 
   const operator = await prisma.operator.findUnique({
-    where:  { email: session.user.email },
+    where:  { id: account.account.id },
     select: { id: true, role: true },
   })
 
