@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { callerOperator } from '@/lib/operator-session'
 import { isSupplierConnectEnabled } from '@/lib/supplier-connect'
-import { startSupplyOrderCheckout, MIN_SUPPLY_CHARGE_CENTS } from '@/lib/supply-payment'
+import { startSupplyOrderCheckout, MIN_SUPPLY_CHARGE_CENTS, CheckoutAlreadyPaidError } from '@/lib/supply-payment'
 
 export const dynamic = 'force-dynamic'
 
@@ -68,6 +68,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     })
     return NextResponse.json({ url })
   } catch (err) {
+    // R96 — paid while the checkout was being (re)started: no pay URL, honest 409.
+    if (err instanceof CheckoutAlreadyPaidError) {
+      return NextResponse.json({ error: 'Déjà réglé.', code: 'already_paid' }, { status: 409 })
+    }
     console.error('[POST /api/marketplace/orders/[id]/pay]', err)
     return NextResponse.json({ error: 'Erreur serveur' }, { status: 500 })
   }

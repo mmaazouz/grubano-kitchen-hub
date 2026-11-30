@@ -4,7 +4,7 @@ import { prisma } from '@/lib/prisma'
 import { callerOperator } from '@/lib/operator-session'
 import { isPrestataireConnectLive } from '@/lib/prestataire-connect'
 import { issueServiceInvoice } from '@/lib/service-invoice'
-import { startServiceInvoiceCheckout, MIN_SERVICE_CHARGE_CENTS } from '@/lib/service-payment'
+import { startServiceInvoiceCheckout, MIN_SERVICE_CHARGE_CENTS, CheckoutAlreadyPaidError } from '@/lib/service-payment'
 
 export const dynamic = 'force-dynamic'
 
@@ -116,6 +116,10 @@ export async function POST(req: Request, { params }: { params: { offeringId: str
     })
     return NextResponse.json({ url })
   } catch (err) {
+    // R96 — paid while the checkout was being (re)started: no pay URL, honest 409.
+    if (err instanceof CheckoutAlreadyPaidError) {
+      return NextResponse.json({ error: 'Déjà réglé.', code: 'already_paid' }, { status: 409 })
+    }
     console.error('[POST /api/prestataire-forfait/[offeringId]/order]', err)
     return NextResponse.json({ error: 'Erreur serveur' }, { status: 500 })
   }

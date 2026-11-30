@@ -7,8 +7,13 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 // startServiceInvoiceCheckout). The webhook routes deposit vs balance. Amounts are SERVER-derived
 // (REAL computeDepositSplit). ⚠️ REAL money (TEST).
 
-const { db, caller, conn, inv, lib, stripe } = vi.hoisted(() => ({
-  db: { serviceMission: { findUnique: vi.fn() } },
+const { db, caller, conn, inv, lib, stripe, alerts, audit } = vi.hoisted(() => ({
+  db: {
+    serviceMission: { findUnique: vi.fn(), updateMany: vi.fn() },
+    serviceInvoice: { findUnique: vi.fn(), updateMany: vi.fn() },
+  },
+  alerts: { sendAdminMoneyReviewAlert: vi.fn() },
+  audit: { recordAdminAudit: vi.fn() },
   caller: vi.fn(),
   conn: { isPrestataireConnectLive: vi.fn(), applyPrestataireAccountStatus: vi.fn() },
   inv: vi.fn(),
@@ -16,6 +21,7 @@ const { db, caller, conn, inv, lib, stripe } = vi.hoisted(() => ({
     startServiceDepositCheckout: vi.fn(), startServiceBalanceCheckout: vi.fn(), startServiceInvoiceCheckout: vi.fn(),
     applyServiceInvoicePaid: vi.fn(), applyServiceDepositPaid: vi.fn(),
     MIN_SERVICE_CHARGE_CENTS: 50, SERVICE_PAY_CHANNEL: 'service_invoice', SERVICE_DEPOSIT_CHANNEL: 'service_deposit',
+    CheckoutAlreadyPaidError: class CheckoutAlreadyPaidError extends Error {},
   },
   stripe: { getStripe: vi.fn(), mapAccountStatus: vi.fn() },
 }))
@@ -24,6 +30,8 @@ vi.mock('@/lib/operator-session', () => ({ callerOperator: caller }))
 vi.mock('@/lib/prestataire-connect', () => conn)
 vi.mock('@/lib/service-invoice', () => ({ issueServiceInvoice: inv }))
 vi.mock('@/lib/service-payment', () => lib)
+vi.mock('@/lib/admin-alerts', () => alerts)
+vi.mock('@/lib/admin-audit', () => audit)
 vi.mock('@/lib/stripe', () => ({ getStripe: stripe.getStripe, mapAccountStatus: stripe.mapAccountStatus }))
 // lib/service-deposit is NOT mocked → the REAL split (and the REAL 5% via service-pricing) is exercised.
 
@@ -125,17 +133,41 @@ describe('webhook — deposit vs balance vs account, P7/P8 intact', () => {
   beforeEach(() => { process.env.STRIPE_PRESTATAIRE_WEBHOOK_SECRET = 'whsec_test' })
   const hook = () => WEBHOOK(new Request('http://x', { method: 'POST', headers: { 'stripe-signature': 'x' }, body: '{}' }))
 
-  it('service_deposit → applyServiceDepositPaid(missionId) (NOT the invoice)', async () => {
-    stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => ({ type: 'checkout.session.completed', data: { object: { payment_intent: 'pi_d', metadata: { grubano_channel: 'service_deposit', serviceMissionId: 'm1' } } } }) } })
-    expect((await hook()).status).toBe(200)
-    expect(lib.applyServiceDepositPaid).toHaveBeenCalledWith('m1', 'pi_d')
-    expect(lib.applyServiceInvoicePaid).not.toHaveBeenCalled()
+  // R96: the webhook no longer calls applyService*Paid - a PAID session (mode payment, status complete,
+  // payment_status paid, payment_intent: the new contract) is validated against the stored row, then CAS updateMany.
+  const paidSession = (metadata: Record<string, string>, over: Record<string, unknown> = {}) => ({
+    id: 'evt_1', created: Math.floor(Date.now() / 1000), type: 'checkout.session.completed',
+    data: { object: { id: 'cs_1', mode: 'payment', status: 'complete', payment_status: 'paid', currency: 'eur', metadata, ...over } },
   })
-  it('service_invoice → applyServiceInvoicePaid(invoiceId) (P8 unchanged)', async () => {
-    stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => ({ type: 'checkout.session.completed', data: { object: { payment_intent: 'pi_b', metadata: { grubano_channel: 'service_invoice', serviceInvoiceId: 'inv1' } } } }) } })
-    await hook()
-    expect(lib.applyServiceInvoicePaid).toHaveBeenCalledWith('inv1', 'pi_b')
+  it('service_deposit -> CAS on the MISSION (deposit fields), NOT the invoice', async () => {
+    db.serviceMission.findUnique.mockResolvedValue({
+      status: 'accepted', depositStatus: 'pending', depositStripeSessionId: 'cs_1',
+      depositStripePaymentIntentId: null, depositPaidCents: 3000, invoice: { id: 'inv1' },
+    })
+    db.serviceMission.updateMany.mockResolvedValue({ count: 1 })
+    stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => paidSession(
+      { grubano_channel: 'service_deposit', serviceMissionId: 'm1', serviceInvoiceId: 'inv1' }, { payment_intent: 'pi_d', amount_total: 3000 }) } })
+    const res = await hook()
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ received: true, applied: true })
+    const arg = db.serviceMission.updateMany.mock.calls[0][0]
+    expect(arg.where).toMatchObject({ id: 'm1', depositStripeSessionId: 'cs_1', depositStatus: 'pending' })
+    expect(arg.data).toEqual({ depositStatus: 'paid', depositStripePaymentIntentId: 'pi_d' })
+    expect(db.serviceInvoice.updateMany).not.toHaveBeenCalled()
     expect(lib.applyServiceDepositPaid).not.toHaveBeenCalled()
+  })
+  it('service_invoice -> CAS on the INVOICE (P8 unchanged), the mission deposit untouched', async () => {
+    db.serviceInvoice.findUnique.mockResolvedValue({ status: 'issued', stripeCheckoutSessionId: 'cs_1', stripePaymentIntentId: null, serviceMission: { status: 'done' } })
+    db.serviceInvoice.updateMany.mockResolvedValue({ count: 1 })
+    stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => paidSession(
+      { grubano_channel: 'service_invoice', serviceInvoiceId: 'inv1' }, { payment_intent: 'pi_b', amount_total: 7000 }) } })
+    const res = await hook()
+    expect(await res.json()).toMatchObject({ received: true, applied: true })
+    const arg = db.serviceInvoice.updateMany.mock.calls[0][0]
+    expect(arg.where).toMatchObject({ id: 'inv1', stripeCheckoutSessionId: 'cs_1' })
+    expect(arg.data).toMatchObject({ status: 'paid', stripePaymentIntentId: 'pi_b' })
+    expect(db.serviceMission.updateMany).not.toHaveBeenCalled()
+    expect(lib.applyServiceInvoicePaid).not.toHaveBeenCalled()
   })
   it('account.updated still works (P7); double-flag OFF → 404; bad sig → 400', async () => {
     stripe.mapAccountStatus.mockReturnValue('active')

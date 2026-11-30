@@ -5,11 +5,13 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 // Pay is gated (flag + supplier active) + ownership + status confirmed; the
 // webhook marks paid idempotently for b2b_supply sessions only.
 
-const { db, caller, gate, lib, stripe, supConnect } = vi.hoisted(() => ({
-  db: { supplyOrder: { findUnique: vi.fn() } },
+const { db, caller, gate, lib, stripe, supConnect, alerts, audit } = vi.hoisted(() => ({
+  db: { supplyOrder: { findUnique: vi.fn(), updateMany: vi.fn() } },
+  alerts: { sendAdminMoneyReviewAlert: vi.fn() },
+  audit: { recordAdminAudit: vi.fn() },
   caller: vi.fn(),
   gate: vi.fn(),
-  lib: { startSupplyOrderCheckout: vi.fn(), applySupplyOrderPaid: vi.fn(), MIN_SUPPLY_CHARGE_CENTS: 50, SUPPLY_PAY_CHANNEL: 'b2b_supply' },
+  lib: { startSupplyOrderCheckout: vi.fn(), applySupplyOrderPaid: vi.fn(), MIN_SUPPLY_CHARGE_CENTS: 50, SUPPLY_PAY_CHANNEL: 'b2b_supply', CheckoutAlreadyPaidError: class CheckoutAlreadyPaidError extends Error {} },
   stripe: { getStripe: vi.fn(), mapAccountStatus: vi.fn() },
   supConnect: { applySupplierAccountStatus: vi.fn() },
 }))
@@ -17,6 +19,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: db }))
 vi.mock('@/lib/operator-session', () => ({ callerOperator: caller }))
 vi.mock('@/lib/supplier-connect', () => ({ isSupplierConnectEnabled: gate, isSupplierConnectLive: () => process.env.SUPPLIER_ENABLED === 'true' && gate(), applySupplierAccountStatus: supConnect.applySupplierAccountStatus }))
 vi.mock('@/lib/supply-payment', () => lib)
+vi.mock('@/lib/admin-alerts', () => alerts)
+vi.mock('@/lib/admin-audit', () => audit)
 vi.mock('@/lib/stripe', () => ({ getStripe: stripe.getStripe, mapAccountStatus: stripe.mapAccountStatus }))
 
 import { POST as PAY } from '@/app/api/marketplace/orders/[id]/pay/route'
@@ -96,16 +100,53 @@ describe('POST /pay — gate + ownership + status + supplier-active (amounts via
 describe('webhook — checkout.session.completed → idempotent mark-paid (b2b only)', () => {
   beforeEach(() => { process.env.STRIPE_SUPPLIER_WEBHOOK_SECRET = 'whsec_test' })
 
-  it('b2b_supply session → applySupplyOrderPaid(orderId, pi)', async () => {
-    stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => ({ type: 'checkout.session.completed', data: { object: { payment_intent: 'pi_9', metadata: { grubano_channel: 'b2b_supply', supplyOrderId: 'o1' } } } }) } })
-    const res = await WEBHOOK(new Request('http://x/api/webhooks/stripe-supplier', { method: 'POST', headers: { 'stripe-signature': 't=1,v1=x' }, body: '{}' }))
+  // R96: the webhook no longer calls applySupplyOrderPaid - it validates a PAID session against the
+  // stored row (findUnique) and does its own CAS updateMany. A paid session = mode payment +
+  // status complete + payment_status paid + payment_intent (new contract: events without these are ignored).
+  const paidEvent = (over: Record<string, unknown> = {}) => ({
+    id: 'evt_1', type: 'checkout.session.completed', created: Math.floor(Date.now() / 1000),
+    data: { object: {
+      id: 'cs_1', mode: 'payment', status: 'complete', payment_status: 'paid', payment_intent: 'pi_9',
+      amount_total: 23750, currency: 'eur', metadata: { grubano_channel: 'b2b_supply', supplyOrderId: 'o1' }, ...over,
+    } },
+  })
+  const ROW = { status: 'confirmed', paymentStatus: 'pending', stripeCheckoutSessionId: 'cs_1', stripePaymentIntentId: null, chargedCents: 23750 }
+  const hook = (ev: unknown) => {
+    stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => ev } })
+    return WEBHOOK(new Request('http://x/api/webhooks/stripe-supplier', { method: 'POST', headers: { 'stripe-signature': 't=1,v1=x' }, body: '{}' }))
+  }
+
+  it('b2b_supply PAID session + matching stored row -> CAS updateMany (session id in where), 200 applied:true', async () => {
+    db.supplyOrder.findUnique.mockResolvedValue(ROW)
+    db.supplyOrder.updateMany.mockResolvedValue({ count: 1 })
+    const res = await hook(paidEvent())
     expect(res.status).toBe(200)
-    expect(lib.applySupplyOrderPaid).toHaveBeenCalledWith('o1', 'pi_9')
+    expect(await res.json()).toMatchObject({ received: true, applied: true })
+    expect(db.supplyOrder.updateMany).toHaveBeenCalledTimes(1)
+    const arg = db.supplyOrder.updateMany.mock.calls[0][0]
+    expect(arg.where).toMatchObject({ id: 'o1', stripeCheckoutSessionId: 'cs_1' })
+    expect(arg.data).toMatchObject({ paymentStatus: 'paid', stripePaymentIntentId: 'pi_9' })
+    expect(lib.applySupplyOrderPaid).not.toHaveBeenCalled()
+  })
+
+  it('session NOT paid (payment_status unpaid) -> 200, no write', async () => {
+    const res = await hook(paidEvent({ payment_status: 'unpaid' }))
+    expect(res.status).toBe(200)
+    expect(db.supplyOrder.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('session id differs from the stored one -> 200 applied:false, NO write (session_mismatch)', async () => {
+    db.supplyOrder.findUnique.mockResolvedValue({ ...ROW, stripeCheckoutSessionId: 'cs_other' })
+    const res = await hook(paidEvent())
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ applied: false, reason: 'session_mismatch' })
+    expect(db.supplyOrder.updateMany).not.toHaveBeenCalled()
   })
 
   it('ignores a non-b2b checkout session', async () => {
     stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: () => ({ type: 'checkout.session.completed', data: { object: { metadata: { grubano_channel: 'something_else' } } } }) } })
     await WEBHOOK(new Request('http://x/api/webhooks/stripe-supplier', { method: 'POST', headers: { 'stripe-signature': 't=1,v1=x' }, body: '{}' }))
     expect(lib.applySupplyOrderPaid).not.toHaveBeenCalled()
+    expect(db.supplyOrder.updateMany).not.toHaveBeenCalled()
   })
 })

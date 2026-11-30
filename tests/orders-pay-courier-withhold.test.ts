@@ -8,7 +8,7 @@ import { NextRequest } from 'next/server'
 // orders-pay-route.test.ts (which stays UNCHANGED = the byte-identical proof for case A).
 
 const { db, stripe, getToken, franchise, ledger } = vi.hoisted(() => ({
-  db: { order: { findUnique: vi.fn(), update: vi.fn() }, restaurant: { findUnique: vi.fn() } },
+  db: { order: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() }, restaurant: { findUnique: vi.fn() } },
   stripe: {
     createTicketPayment: vi.fn(), retrieveIntent: vi.fn(), cancelIntent: vi.fn(),
     getPublishableKey: vi.fn(() => 'pk_test'), eurosToCents: (e: number) => Math.round(e * 100),
@@ -45,6 +45,7 @@ beforeEach(() => {
   db.order.findUnique.mockResolvedValue(ORDER)
   db.restaurant.findUnique.mockResolvedValue(ROUTED)
   db.order.update.mockResolvedValue({})
+  db.order.updateMany.mockResolvedValue({ count: 1 }) // R96: CAS write in /pay
   franchise.computeFranchiseRoyalty.mockResolvedValue({ royaltyCents: 0, franchisorOperatorId: null, pointOfSaleId: null, rate: 0 })
   ledger.recordCourierTipLedgerEntry.mockResolvedValue({ ok: true })
   stripe.createTicketPayment.mockImplementation(async (o: any) => ({

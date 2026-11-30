@@ -10,7 +10,7 @@ import { NextRequest } from 'next/server'
 
 const { db, stripe, getToken, franchise, ledger } = vi.hoisted(() => ({
   db: {
-    order:      { findUnique: vi.fn(), update: vi.fn() },
+    order:      { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     restaurant: { findUnique: vi.fn() },
   },
   stripe: {
@@ -53,6 +53,7 @@ beforeEach(() => {
   db.order.findUnique.mockResolvedValue(ORDER)
   db.restaurant.findUnique.mockResolvedValue(ROUTED)
   db.order.update.mockResolvedValue({})
+  db.order.updateMany.mockResolvedValue({ count: 1 }) // R96: CAS write in /pay
   franchise.computeFranchiseRoyalty.mockResolvedValue({ royaltyCents: 0, franchisorOperatorId: null, pointOfSaleId: null, rate: 0 })
   ledger.recordCourierTipLedgerEntry.mockResolvedValue({ ok: true })
   stripe.createTicketPayment.mockImplementation(async (o: any) => ({
@@ -89,7 +90,7 @@ describe('guards — no Stripe call on any rejected path', () => {
     expect(res.status).toBe(409)
     expect(await res.json()).toMatchObject({ code: 'payment_method_mismatch' })
     expect(stripe.createTicketPayment).not.toHaveBeenCalled()
-    expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.update).not.toHaveBeenCalled(); expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[P0-29]'))
     warnSpy.mockRestore()
   })
@@ -208,5 +209,70 @@ describe('idempotent reuse', () => {
     stripe.retrieveIntent.mockResolvedValue({ id: 'pi_old', status: 'succeeded' })
     expect((await pay()).status).toBe(409)
     expect(stripe.createTicketPayment).not.toHaveBeenCalled()
+  })
+})
+
+// ── R96 — paid → pending race on the B2C /pay write (optimistic concurrency) ────────────────
+// The re-read after a lost CAS is the ONLY read selecting exactly { paymentStatus, stripePaymentIntentId }.
+const reReadReturns = (row: { paymentStatus: string; stripePaymentIntentId: string | null }) =>
+  db.order.findUnique.mockImplementation(async (a: { select?: Record<string, boolean> }) => {
+    const keys = Object.keys(a?.select ?? {}).sort().join(',')
+    return keys === 'paymentStatus,stripePaymentIntentId' ? row : ORDER
+  })
+describe('R96 — /pay never rewrites a row that changed since it was read', () => {
+  it('CAS where binds the READ paymentStatus + PI', async () => {
+    expect((await pay()).status).toBe(201)
+    expect(db.order.updateMany.mock.calls[0][0]).toEqual({
+      where: { id: 'o1', paymentStatus: 'pending', stripePaymentIntentId: null },
+      data:  { stripePaymentIntentId: 'pi_new', paymentStatus: 'pending' },
+    })
+    expect(db.order.update).not.toHaveBeenCalled()
+  })
+  it('webhook marked the order PAID meanwhile → 409 payment_state_changed, NO client secret, no royalty/tip accrual', async () => {
+    process.env.FRANCHISE_ROYALTY_ENABLED = 'true'
+    db.order.updateMany.mockResolvedValueOnce({ count: 0 })
+    reReadReturns({ paymentStatus: 'paid', stripePaymentIntentId: 'pi_old' })
+    const res = await pay()
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('payment_state_changed')
+    expect(JSON.stringify(body)).not.toContain('cs_123')
+    expect(franchise.recordFranchiseRoyalty).not.toHaveBeenCalled()
+    expect(ledger.recordCourierTipLedgerEntry).not.toHaveBeenCalled()
+  })
+  it('concurrent twin stored the SAME PI (same idempotency key) → 201 as normal', async () => {
+    db.order.updateMany.mockResolvedValueOnce({ count: 0 })
+    reReadReturns({ paymentStatus: 'pending', stripePaymentIntentId: 'pi_new' })
+    const res = await pay()
+    expect(res.status).toBe(201)
+    expect((await res.json()).clientSecret).toBe('cs_123')
+  })
+  it('legacy row with NULL paymentStatus: CAS binds IS NULL (not "pending")', async () => {
+    db.order.findUnique.mockResolvedValue({ ...ORDER, paymentStatus: null })
+    expect((await pay()).status).toBe(201)
+    expect(db.order.updateMany.mock.calls[0][0].where).toEqual({ id: 'o1', paymentStatus: null, stripePaymentIntentId: null })
+  })
+  it('a concurrent request stored ANOTHER PI → 409, our orphan PI is cancelled (best-effort), never the stored one', async () => {
+    db.order.updateMany.mockResolvedValueOnce({ count: 0 })
+    reReadReturns({ paymentStatus: 'pending', stripePaymentIntentId: 'pi_twin' })
+    stripe.cancelIntent.mockResolvedValueOnce({})
+    const res = await pay()
+    expect(res.status).toBe(409)
+    expect(stripe.cancelIntent).toHaveBeenCalledTimes(1)
+    expect(stripe.cancelIntent).toHaveBeenCalledWith('pi_new')
+  })
+  it('cancel failure on the orphan never changes the honest 409', async () => {
+    db.order.updateMany.mockResolvedValueOnce({ count: 0 })
+    reReadReturns({ paymentStatus: 'paid', stripePaymentIntentId: 'pi_old' })
+    stripe.cancelIntent.mockRejectedValueOnce(new Error('stripe down'))
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect((await pay()).status).toBe(409)
+    errSpy.mockRestore()
+  })
+  it('row already points at OUR PI but is paid → 409 and NO cancel of a paid intent', async () => {
+    db.order.updateMany.mockResolvedValueOnce({ count: 0 })
+    reReadReturns({ paymentStatus: 'paid', stripePaymentIntentId: 'pi_new' })
+    expect((await pay()).status).toBe(409)
+    expect(stripe.cancelIntent).not.toHaveBeenCalled()
   })
 })

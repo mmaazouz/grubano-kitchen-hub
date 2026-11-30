@@ -223,6 +223,10 @@ export type MoneyReviewKind =
   // T-107: a LOST chargeback RECORDED while CHARGEBACKS_ENABLED is closed. Stripe has debited the platform
   // and no unwind ran — the fact the closed flag used to erase entirely.
   | 'dispute_recorded_rail_closed'
+  // R96: a B2B Checkout session Stripe reports PAID (money collected, destination charge) that the
+  // webhook could not or would not apply — cancelled target, other session, amount drift, poison retry
+  // window exhausted… Nothing is written; a human reconciles (refund or manual mark-paid).
+  | 'payment_not_applied'
 
 export async function sendAdminMoneyReviewAlert(p: {
   kind:      MoneyReviewKind

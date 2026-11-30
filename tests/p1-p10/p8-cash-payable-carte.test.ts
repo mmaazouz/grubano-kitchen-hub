@@ -38,7 +38,7 @@ const {
   recordCourierTipLedgerEntry, isLogisticsCourierAccrualEnabled,
 } = vi.hoisted(() => ({
   db: {
-    order:           { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), count: vi.fn() },
+    order:           { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), count: vi.fn() },
     restaurant:      { findFirst: vi.fn(), findUnique: vi.fn() },
     menuItem:        { findMany: vi.fn() },
     creator:         { findFirst: vi.fn() },
@@ -183,6 +183,7 @@ beforeEach(() => {
   })
   db.order.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
     ({ id: 'ocash1', ...lastCreateData, ...data }))
+  db.order.updateMany.mockResolvedValue({ count: 1 }) // R96: CAS write in /pay
 
   // Pay-path collaborators — resto NOT routed on Connect (A2 platform fallback),
   // exactly the simplest live path: no commission, fee 0.
@@ -249,6 +250,7 @@ describe('P8 — commande CASH au checkout (POST /api/orders) — ÉTAT P0-02', 
     expect(res.status).toBe(400)
     expect(db.order.create).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(lastCreateData).toEqual({}) // no create payload ever captured
   })
 })
@@ -267,6 +269,7 @@ describe('P8 — payer par CARTE une commande CASH (POST /api/orders/[id]/pay)',
     expect(res.status).toBe(401)
     expect(stripeCreate).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.updateMany).not.toHaveBeenCalled()
   })
 
   it('[PASS-ACTUEL] commande d’un autre consommateur → 403 (owner-scope), aucun PaymentIntent', async () => {
@@ -302,6 +305,7 @@ describe('P8 — payer par CARTE une commande CASH (POST /api/orders/[id]/pay)',
     expect(json.error).toContain('« cash »')
     expect(stripeCreate).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[P0-29]'))
     warnSpy.mockRestore()
   })
@@ -327,6 +331,7 @@ describe('P8 — payer par CARTE une commande CASH (POST /api/orders/[id]/pay)',
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await pay('ocash1')
     expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     warnSpy.mockRestore()
   })
 

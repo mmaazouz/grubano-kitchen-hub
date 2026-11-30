@@ -17,6 +17,14 @@ export const SUPPLY_PAY_CHANNEL = 'b2b_supply'
 // Stripe's minimum chargeable amount (EUR) — guard tiny/zero orders.
 export const MIN_SUPPLY_CHARGE_CENTS = 50
 
+/** R96 — the target was paid while a checkout was being (re)started: the caller must not send a pay URL. */
+export class CheckoutAlreadyPaidError extends Error {
+  constructor(public readonly target: string) {
+    super('checkout_already_paid')
+    this.name = 'CheckoutAlreadyPaidError'
+  }
+}
+
 /**
  * Create (idempotently) the Stripe Checkout session that charges the resto for a
  * confirmed supply order and routes the payout to the supplier's Connect account.
@@ -57,8 +65,10 @@ export async function startSupplyOrderCheckout(opts: {
     { idempotencyKey: `supply_pay_${opts.order.id}` }, // one session per order (no double charge)
   )
 
-  await prisma.supplyOrder.update({
-    where: { id: opts.order.id },
+  // R96 — CONDITIONAL write: a webhook may have marked the order PAID while Stripe was answering
+  // (a retried or concurrent "pay" call). Never rewrite 'paid' back to 'pending'.
+  const written = await prisma.supplyOrder.updateMany({
+    where: { id: opts.order.id, paymentStatus: { not: 'paid' } },
     data: {
       paymentStatus:           'pending',
       stripeCheckoutSessionId: session.id,
@@ -67,6 +77,7 @@ export async function startSupplyOrderCheckout(opts: {
       grubanoMarginCents:      eco.grubanoMarginCents,
     },
   })
+  if (written.count === 0) throw new CheckoutAlreadyPaidError('supply_order')
 
   return { url: session.url ?? '', sessionId: session.id, chargedCents: eco.restoPaysCents }
 }
@@ -76,6 +87,8 @@ export async function startSupplyOrderCheckout(opts: {
  * (paymentStatus ≠ 'paid') means a replayed event marks paid exactly once (returns
  * count 0 on replay / unknown order → caller no-ops). Best-effort; never throws.
  */
+/** @deprecated R96 — marks PAID without any session / amount check. The webhooks no longer call it;
+ *  use the CAS in app/api/webhooks/*. Kept only for existing tests. Do NOT add callers. */
 export async function applySupplyOrderPaid(supplyOrderId: string, paymentIntentId: string | null): Promise<number> {
   if (!supplyOrderId) return 0
   try {

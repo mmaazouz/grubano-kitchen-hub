@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 // Balance → channel service_invoice, key service_pay_<id> (= the completion), marks the invoice. TEST.
 
 const { db, stripe } = vi.hoisted(() => ({
-  db: { serviceMission: { update: vi.fn(), updateMany: vi.fn() }, serviceInvoice: { update: vi.fn() } },
+  db: { serviceMission: { update: vi.fn(), updateMany: vi.fn() }, serviceInvoice: { update: vi.fn(), updateMany: vi.fn() } },
   stripe: { getStripe: vi.fn() },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -23,7 +23,7 @@ describe('startServiceDepositCheckout — deposit destination charge', () => {
   it('charges the deposit amount + fee to the prestataire; persists pending on the mission', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'cs_dep', url: 'https://checkout.stripe.test/dep' })
     stripe.getStripe.mockReturnValue({ checkout: { sessions: { create } } })
-    db.serviceMission.update.mockResolvedValue({})
+    db.serviceMission.updateMany.mockResolvedValue({ count: 1 })
 
     const r = await startServiceDepositCheckout({
       missionId: 'm1', invoice: { id: 'inv1', number: 'PRS-2026-00001' },
@@ -38,12 +38,14 @@ describe('startServiceDepositCheckout — deposit destination charge', () => {
     expect(params.payment_intent_data.metadata).toMatchObject({ serviceMissionId: 'm1', serviceInvoiceId: 'inv1', grubano_channel: SERVICE_DEPOSIT_CHANNEL })
     expect(opts.idempotencyKey).toBe('service_deposit_inv1')                        // distinct from the balance key
     // the MISSION goes 'pending' (the INVOICE stays issued — not paid by the deposit).
-    expect(db.serviceMission.update.mock.calls[0][0]).toEqual({ where: { id: 'm1' }, data: { depositStatus: 'pending', depositPaidCents: 3000, depositStripeSessionId: 'cs_dep' } })
+    expect(db.serviceMission.update).not.toHaveBeenCalled()
+    // R96: conditional write — never overwrites an already-paid deposit
+    expect(db.serviceMission.updateMany.mock.calls[0][0]).toEqual({ where: { id: 'm1', OR: [{ depositStatus: null }, { depositStatus: { not: 'paid' } }] }, data: { depositStatus: 'pending', depositPaidCents: 3000, depositStripeSessionId: 'cs_dep' } })
   })
   it('omits application_fee when the deposit fee rounds to 0', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'cs', url: 'u' })
     stripe.getStripe.mockReturnValue({ checkout: { sessions: { create } } })
-    db.serviceMission.update.mockResolvedValue({})
+    db.serviceMission.updateMany.mockResolvedValue({ count: 1 })
     await startServiceDepositCheckout({ missionId: 'm1', invoice: { id: 'inv1', number: 'N' }, depositCents: 9, depositFeeCents: 0, prestataireAccountId: 'acct_p', origin: 'x' })
     expect(create.mock.calls[0][0].payment_intent_data.application_fee_amount).toBeUndefined()
   })
@@ -53,7 +55,7 @@ describe('startServiceBalanceCheckout — balance destination charge (= completi
   it('charges the balance + remaining fee; SAME channel + key as the full completion; marks the invoice ref', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'cs_bal', url: 'https://checkout.stripe.test/bal' })
     stripe.getStripe.mockReturnValue({ checkout: { sessions: { create } } })
-    db.serviceInvoice.update.mockResolvedValue({})
+    db.serviceInvoice.updateMany.mockResolvedValue({ count: 1 })
 
     const r = await startServiceBalanceCheckout({
       invoice: { id: 'inv1', number: 'PRS-2026-00001' },
@@ -65,7 +67,8 @@ describe('startServiceBalanceCheckout — balance destination charge (= completi
     expect(params.payment_intent_data.application_fee_amount).toBe(350)
     expect(params.payment_intent_data.metadata).toMatchObject({ serviceInvoiceId: 'inv1', grubano_channel: SERVICE_PAY_CHANNEL })
     expect(opts.idempotencyKey).toBe('service_pay_inv1')                            // SAME as the full completion → one charge per invoice
-    expect(db.serviceInvoice.update.mock.calls[0][0]).toEqual({ where: { id: 'inv1' }, data: { stripeCheckoutSessionId: 'cs_bal' } })
+    expect(db.serviceInvoice.update).not.toHaveBeenCalled()
+    expect(db.serviceInvoice.updateMany.mock.calls[0][0]).toEqual({ where: { id: 'inv1', status: { not: 'paid' } }, data: { stripeCheckoutSessionId: 'cs_bal' } })
   })
 })
 

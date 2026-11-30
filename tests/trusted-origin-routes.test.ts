@@ -57,10 +57,11 @@ vi.mock('@/lib/payout-threshold', () => ({ payoutMinCents: () => 2500 }))
 vi.mock('@/lib/step-up', () => ({ requireStepUp: async () => ({ ok: true }) }))
 vi.mock('@/lib/email-otp', () => ({ isMoneyStepUpEnabled: () => false }))
 vi.mock('@/lib/service-invoice', () => ({ issueServiceInvoice: m.issueInvoice }))
-vi.mock('@/lib/supply-payment', () => ({ startSupplyOrderCheckout: m.supply, MIN_SUPPLY_CHARGE_CENTS: 50 }))
+vi.mock('@/lib/supply-payment', () => ({ startSupplyOrderCheckout: m.supply, MIN_SUPPLY_CHARGE_CENTS: 50, CheckoutAlreadyPaidError: class CheckoutAlreadyPaidError extends Error {} }))
 vi.mock('@/lib/service-payment', () => ({
   startServiceInvoiceCheckout: m.invoice, startServiceDepositCheckout: m.deposit,
   startServiceBalanceCheckout: m.balance, MIN_SERVICE_CHARGE_CENTS: 50,
+  CheckoutAlreadyPaidError: class CheckoutAlreadyPaidError extends Error {},
 }))
 
 import { POST as affiliate } from '@/app/api/affiliate/connect/route'

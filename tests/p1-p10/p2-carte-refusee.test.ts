@@ -41,7 +41,7 @@ const hasStripe = !!process.env.STRIPE_SECRET_KEY // presence only — value nev
 
 const { db, stripe, getToken, franchise, ledger, resolveScope } = vi.hoisted(() => ({
   db: {
-    order:      { findUnique: vi.fn(), update: vi.fn(), create: vi.fn(), findMany: vi.fn() },
+    order:      { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn(), findMany: vi.fn() },
     restaurant: { findUnique: vi.fn() },
     menuItem:   { findMany: vi.fn() },
     operator:   { findMany: vi.fn() },
@@ -107,6 +107,7 @@ beforeEach(() => {
   db.order.findUnique.mockResolvedValue(ORDER)
   db.restaurant.findUnique.mockResolvedValue(PLATFORM)
   db.order.update.mockResolvedValue({})
+  db.order.updateMany.mockResolvedValue({ count: 1 }) // R96: CAS write in /pay
   stripe.getPublishableKey.mockReturnValue('pk_test')
   stripe.createTicketPayment.mockResolvedValue({ id: 'pi_new', client_secret: 'cs_new' })
 })
@@ -122,7 +123,7 @@ describe('P2 — garde-fous POST /api/orders/[id]/pay (photographie)', () => {
     getToken.mockResolvedValue(null)
     expect((await pay()).status).toBe(401)
     expect(stripe.createTicketPayment).not.toHaveBeenCalled()
-    expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.update).not.toHaveBeenCalled(); expect(db.order.updateMany).not.toHaveBeenCalled()
   })
 
   it('[PASS-ACTUEL] commande d’un autre consommateur → 403, aucun appel Stripe', async () => {
@@ -160,7 +161,7 @@ describe('P2 — anti-double-paiement (verdict audit ⚪ → CONFIRMÉ présent 
     expect((await res.json()).error).toBe('Commande déjà payée.')
     expect(stripe.retrieveIntent).not.toHaveBeenCalled()
     expect(stripe.createTicketPayment).not.toHaveBeenCalled()
-    expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.update).not.toHaveBeenCalled(); expect(db.order.updateMany).not.toHaveBeenCalled()
   })
 
   it('[PASS-ACTUEL] PI existant déjà « succeeded » (webhook en retard, paymentStatus encore pending) → 409, aucun nouveau débit', async () => {
@@ -185,7 +186,7 @@ describe('P2 — anti-double-paiement (verdict audit ⚪ → CONFIRMÉ présent 
     expect(stripe.createTicketPayment).not.toHaveBeenCalled() // no second charge vehicle
     expect(stripe.cancelIntent).not.toHaveBeenCalled()
     expect(db.order.create).not.toHaveBeenCalled()            // /pay NEVER creates orders
-    expect(db.order.update).not.toHaveBeenCalled()            // nothing rewritten on reuse
+    expect(db.order.update).not.toHaveBeenCalled(); expect(db.order.updateMany).not.toHaveBeenCalled()            // nothing rewritten on reuse
   })
 
   it('[PASS-ACTUEL] création fraîche : clé d’idempotence DÉTERMINISTE → un double-clic ne peut pas empiler deux débits ; paymentStatus écrit = « pending », jamais « paid »', async () => {
@@ -200,9 +201,11 @@ describe('P2 — anti-double-paiement (verdict audit ⚪ → CONFIRMÉ présent 
     const opts = stripe.createTicketPayment.mock.calls[0][0] as { idempotencyKey: string }
     expect(opts.idempotencyKey).toBe('orderpay-o1-2550-0-first')
     // The route only marks the payment as ATTEMPTED — 'paid' is webhook-only.
-    expect(db.order.update).toHaveBeenCalledTimes(1)
-    expect(db.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(db.order.update).not.toHaveBeenCalled()
+    expect(db.order.updateMany).toHaveBeenCalledTimes(1)
+    expect(db.order.updateMany).toHaveBeenCalledWith({
+      // R96: conditional write — only if the row is still exactly what this request read
+      where: { id: 'o1', paymentStatus: 'pending', stripePaymentIntentId: null },
       data:  { stripePaymentIntentId: 'pi_new', paymentStatus: 'pending' },
     })
     expect(db.order.create).not.toHaveBeenCalled()
@@ -220,7 +223,7 @@ describe('P2 — anti-double-paiement (verdict audit ⚪ → CONFIRMÉ présent 
     stripe.retrieveIntent.mockResolvedValue(refusedPi)
     const res = await pay()
     expect(res.status).toBe(200)
-    expect(db.order.update).not.toHaveBeenCalled() // no 'failed' flip, no trace — current behavior
+    expect(db.order.update).not.toHaveBeenCalled(); expect(db.order.updateMany).not.toHaveBeenCalled() // no 'failed' flip, no trace — current behavior
   })
 })
 
@@ -238,7 +241,7 @@ describe('P2 — Stripe non configuré (stripe_not_configured)', () => {
     const res = await pay()
     expect(res.status).toBe(500)
     expect((await res.json()).error).toBe('Paiement non configuré.')
-    expect(db.order.update).not.toHaveBeenCalled() // the PI write never happens
+    expect(db.order.update).not.toHaveBeenCalled(); expect(db.order.updateMany).not.toHaveBeenCalled() // the PI write never happens
   })
 
   it('[PASS-ACTUEL] toute autre erreur Stripe → 502 « Erreur paiement, réessayez. » (le message de retry)', async () => {

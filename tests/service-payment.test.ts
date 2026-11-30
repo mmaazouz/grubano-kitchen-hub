@@ -20,7 +20,7 @@ describe('startServiceInvoiceCheckout — amounts strictly from P6, destination 
   it('charges restaurantPays (= invoice amount), app_fee = 5% margin, routes to the prestataire; one session', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' })
     stripe.getStripe.mockReturnValue({ checkout: { sessions: { create } } })
-    db.serviceInvoice.update.mockResolvedValue({})
+    db.serviceInvoice.updateMany.mockResolvedValue({ count: 1 })
 
     // amount 10000 → restaurantPays 10000, grubanoMargin round(10000×0.05)=500, prestataireNet 9500
     const r = await startServiceInvoiceCheckout({
@@ -37,13 +37,15 @@ describe('startServiceInvoiceCheckout — amounts strictly from P6, destination 
     expect(params.payment_intent_data.on_behalf_of).toBe('acct_p')
     expect(params.payment_intent_data.metadata).toMatchObject({ serviceInvoiceId: 'inv1', grubano_channel: SERVICE_PAY_CHANNEL })
     expect(opts.idempotencyKey).toBe('service_pay_inv1')                            // one session per invoice → no double charge
-    expect(db.serviceInvoice.update.mock.calls[0][0]).toEqual({ where: { id: 'inv1' }, data: { stripeCheckoutSessionId: 'cs_1' } })
+    expect(db.serviceInvoice.update).not.toHaveBeenCalled()
+    // R96: conditional write — never overwrites an already-paid invoice
+    expect(db.serviceInvoice.updateMany.mock.calls[0][0]).toEqual({ where: { id: 'inv1', status: { not: 'paid' } }, data: { stripeCheckoutSessionId: 'cs_1' } })
   })
 
   it('the net (restaurantPays − app_fee) is exactly the prestataire payout — conservation', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'cs_2', url: 'u' })
     stripe.getStripe.mockReturnValue({ checkout: { sessions: { create } } })
-    db.serviceInvoice.update.mockResolvedValue({})
+    db.serviceInvoice.updateMany.mockResolvedValue({ count: 1 })
     await startServiceInvoiceCheckout({ invoice: { id: 'inv2', number: 'N', amountCents: 33333 }, prestataireAccountId: 'acct_p', origin: 'x' })
     const p = create.mock.calls[0][0]
     const charged = p.line_items[0].price_data.unit_amount
@@ -56,7 +58,7 @@ describe('startServiceInvoiceCheckout — amounts strictly from P6, destination 
   it('omits application_fee when the 5% margin rounds to 0 (Stripe rejects a 0 fee)', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'cs_3', url: 'u' })
     stripe.getStripe.mockReturnValue({ checkout: { sessions: { create } } })
-    db.serviceInvoice.update.mockResolvedValue({})
+    db.serviceInvoice.updateMany.mockResolvedValue({ count: 1 })
     // amount 9 → round(0.45) = 0 margin
     await startServiceInvoiceCheckout({ invoice: { id: 'inv3', number: 'N', amountCents: 9 }, prestataireAccountId: 'acct_p', origin: 'x' })
     expect(create.mock.calls[0][0].payment_intent_data.application_fee_amount).toBeUndefined()

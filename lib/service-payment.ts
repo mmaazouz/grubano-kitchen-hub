@@ -24,6 +24,9 @@ export const SERVICE_DEPOSIT_CHANNEL = 'service_deposit'
 // Stripe's minimum chargeable amount (EUR) — guard tiny/zero invoices.
 export const MIN_SERVICE_CHARGE_CENTS = 50
 
+import { CheckoutAlreadyPaidError } from '@/lib/supply-payment'
+export { CheckoutAlreadyPaidError }
+
 /**
  * Create (idempotently) the Stripe Checkout session that charges the RESTO for an issued
  * ServiceInvoice and routes the payout to the PRESTATAIRE's Connect account. Amounts derive
@@ -66,10 +69,12 @@ export async function startServiceInvoiceCheckout(opts: {
     { idempotencyKey: `service_pay_${opts.invoice.id}` }, // one session per invoice (no double charge)
   )
 
-  await prisma.serviceInvoice.update({
-    where: { id: opts.invoice.id },
+  // R96 — never re-point a PAID invoice at a new session (the webhook matches on this id).
+  const written = await prisma.serviceInvoice.updateMany({
+    where: { id: opts.invoice.id, status: { not: 'paid' } },
     data:  { stripeCheckoutSessionId: session.id },
   })
+  if (written.count === 0) throw new CheckoutAlreadyPaidError('service_invoice')
 
   return { url: session.url ?? '', sessionId: session.id, chargedCents: eco.restaurantPaysCents }
 }
@@ -80,6 +85,8 @@ export async function startServiceInvoiceCheckout(opts: {
  * the caller no-ops). Best-effort; never throws. NO money math here — money already moved via the
  * destination charge; this only records the outcome.
  */
+/** @deprecated R96 — marks PAID without any session / amount check. The webhooks no longer call it;
+ *  use the CAS in app/api/webhooks/*. Kept only for existing tests. Do NOT add callers. */
 export async function applyServiceInvoicePaid(serviceInvoiceId: string, paymentIntentId: string | null): Promise<number> {
   if (!serviceInvoiceId) return 0
   try {
@@ -161,10 +168,13 @@ export async function startServiceDepositCheckout(opts: {
     idempotencyKey:       `service_deposit_${opts.invoice.id}`,
     origin:               opts.origin,
   })
-  await prisma.serviceMission.update({
-    where: { id: opts.missionId },
+  // R96 — CONDITIONAL write: never rewrite a PAID deposit back to 'pending'. depositStatus is
+  // NULLABLE (null = not started) and SQL `<> 'paid'` excludes NULL, hence the explicit OR.
+  const written = await prisma.serviceMission.updateMany({
+    where: { id: opts.missionId, OR: [{ depositStatus: null }, { depositStatus: { not: 'paid' } }] },
     data:  { depositStatus: 'pending', depositPaidCents: opts.depositCents, depositStripeSessionId: sessionId },
   })
+  if (written.count === 0) throw new CheckoutAlreadyPaidError('service_deposit')
   return { url, sessionId, chargedCents: opts.depositCents }
 }
 
@@ -187,16 +197,19 @@ export async function startServiceBalanceCheckout(opts: {
     idempotencyKey:       `service_pay_${opts.invoice.id}`,
     origin:               opts.origin,
   })
-  await prisma.serviceInvoice.update({
-    where: { id: opts.invoice.id },
+  const written = await prisma.serviceInvoice.updateMany({
+    where: { id: opts.invoice.id, status: { not: 'paid' } },
     data:  { stripeCheckoutSessionId: sessionId },
   })
+  if (written.count === 0) throw new CheckoutAlreadyPaidError('service_invoice')
   return { url, sessionId, chargedCents: opts.balanceCents }
 }
 
 /** Webhook: idempotently mark a mission's DEPOSIT paid. Atomic guard (depositStatus ≠ 'paid')
  *  → a replay marks paid exactly once. Does NOT touch the ServiceInvoice (the invoice flips 'paid'
  *  only after the BALANCE). Best-effort; never throws. NO money math here. */
+/** @deprecated R96 — marks PAID without any session / amount check. The webhooks no longer call it;
+ *  use the CAS in app/api/webhooks/*. Kept only for existing tests. Do NOT add callers. */
 export async function applyServiceDepositPaid(serviceMissionId: string, paymentIntentId: string | null): Promise<number> {
   if (!serviceMissionId) return 0
   try {

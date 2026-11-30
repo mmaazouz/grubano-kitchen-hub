@@ -429,10 +429,32 @@ export async function POST(
       idempotencyKey: `orderpay-${order.id}-${amountCents}-${feeCents}-${order.stripePaymentIntentId ?? 'first'}`,
     })
 
-    await prisma.order.update({
-      where: { id: order.id },
+    // R96 — OPTIMISTIC CONCURRENCY: write only if the row is still exactly what this request read.
+    // A webhook that marked the order PAID meanwhile (or a concurrent pay call that stored another
+    // PI) must never be overwritten back to 'pending' — that was the paid → pending regression.
+    const written = await prisma.order.updateMany({
+      where: { id: order.id, paymentStatus: order.paymentStatus, stripePaymentIntentId: order.stripePaymentIntentId },
       data:  { stripePaymentIntentId: pi.id, paymentStatus: 'pending' },
     })
+    if (written.count === 0) {
+      const now = await prisma.order.findUnique({
+        where: { id: order.id }, select: { paymentStatus: true, stripePaymentIntentId: true },
+      })
+      // Same idempotency key → Stripe returned the SAME PI a concurrent twin already stored: fine.
+      if (!(now?.stripePaymentIntentId === pi.id && now.paymentStatus === 'pending')) {
+        // The new PI's client secret is NOT returned: nobody can confirm it, so no second charge.
+        // Best-effort hygiene: cancel that orphan PI (never the one the row now points at).
+        if (now?.stripePaymentIntentId !== pi.id) {
+          try { await cancelIntent(pi.id) } catch (err) {
+            console.error(`[order pay] orphan PI cancel failed for order ${order.id}: ` + (err instanceof Error ? err.message : String(err)))
+          }
+        }
+        return NextResponse.json(
+          { error: 'Le paiement de cette commande a changé entre-temps. Rechargez la page.', code: 'payment_state_changed' },
+          { status: 409 },
+        )
+      }
+    }
 
     // P4-Franchise-A: accrue/reconcile the franchise royalty against the freshly-created
     // PI (no-op when no royalty applies → byte-identical when OFF). See the helper above.
