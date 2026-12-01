@@ -114,3 +114,59 @@ retry borné (backoff 1→2→5→10→20→30 min, abandon après 8 échecs + m
 `admin_email_giveup`) ; battement `~/.grubano/order-notify-heartbeat.json`. Contrat complet :
 `docs/ops/ORDER-NOTIFICATION-RELIABILITY.md`. Le job `sweep-order-emails` de `cron.yml` et la route admin restent
 utilisables (redondance idempotente) mais ne sont plus le mécanisme de fiabilité.
+
+## 5. R107 — résultats attendus par appel (cron.yml ne peut plus être « faux vert »)
+
+Décision fondateur 2026-12-01 : **GitHub (`cron.yml`) est le scheduler UNIQUE cible** pour
+`ledger-check-probe`, `creator-earnings-mature` et `monthly-invoices`. **Les lignes cPanel
+(§2) restent ACTIVES tant que le fondateur n'a pas autorisé la bascule** : jusque-là, ces trois
+tâches tournent deux fois par période (idempotent, mais alertes/mails doublés).
+
+Avant R107, `curl` sans `--fail` et `node X.js || echo` rendaient tous les jobs verts quoi que
+réponde le serveur (constaté le 2026-12-01 : creator-earnings 404, invoices 409, creator-payouts
+404, franchise-settlements 404, tous verts). Désormais chaque appel passe par
+`scripts/cron/cron-http-call.js` (une spec par endpoint ; re-valide `BASE` avec le garde ; ne
+suit pas les redirections ; imprime UNE ligne, jamais le corps/en-têtes/token) puis par
+`scripts/cron/cron-step.js`. Classification dans `scripts/cron/cron-outcome.js`.
+
+**Codes de sortie** : `0` ok · `1` erreur réelle (step ROUGE) · `3` désactivé par design
+(flag OFF, step vert + ligne de log) · `4` bloqué par règle métier documentée (step vert + ligne
+de log). cPanel redirige vers un log (`>> log 2>&1`) : 3 et 4 y sont inoffensifs.
+
+| Tâche | Endpoint | ok | disabled (exit 3) | blocked (exit 4) | error (exit 1) |
+|---|---|---|---|---|---|
+| positions-sweep | POST `/api/logistics/positions/sweep` (Bearer CRON_SECRET) | 200 (no-op flags OFF) | — | — | tout le reste |
+| orders-confirm-sweep | POST `/api/admin/orders/confirm-sweep` | 200 | — | — | tout le reste |
+| creator-payouts | POST `/api/admin/creator-payouts/run` | 200 | 404 `{"error":"Not found"}` (CREATOR_ENABLED off) ; 403 `{gated:true}` (CREATOR_PAYOUT_ENABLED off) | — | 401, 403 SANS `gated:true` (= échec d'auth), 429, 400, 5xx, réseau |
+| onboarding-nudges | POST `/api/admin/onboarding-nudges/run` | 200 | 200 `{gated:true}` | — | tout le reste |
+| reconcile-ghost-orders | GET `/api/admin/reconcile-ghost-orders` | 200 | — | — | tout le reste |
+| claims-stale-alerts | GET `/api/admin/claims/stale-alerts` | 200 | 200 `{enabled:false}` | — | tout le reste |
+| claims-reconcile-refunds | POST `/api/admin/claims/reconcile-refunds` | 200 | — | — | tout le reste |
+| franchise-settlements | POST `/api/admin/franchise-settlements/run` | 200 | 404 `{"error":"Not found"}` (FRANCHISE_ENABLED off) ; 403 `{gated:true}` | — | idem creator-payouts |
+| ledger-check-probe.js | GET `/api/admin/ledger/check` | 200 (`ok:false` → mail d'alerte du script, exit 0) | — | — | tout non-200 |
+| creator-earnings-mature.js | POST `/api/admin/creator-earnings/mature` | 200 | 404 `{"error":"Not found"}` (CREATOR_ENABLED off) → exit 3 | — | tout le reste |
+| monthly-invoices.js | POST `/api/admin/invoices/generate` | 200 | — | 409 `code: "legal_identity_incomplete"` → exit 4 | tout le reste (un autre 409 = erreur) |
+
+Un 404 sans le corps `{"error":"Not found"}` (route non déployée, page HTML) reste une ERREUR.
+
+**Concurrence** : plus de groupe au niveau workflow (un run « pending » plus récent REMPLAÇAIT un
+run pending plus ancien du même groupe : un sweep */20 pouvait annuler un daily/mensuel en
+attente). Groupes par job, `cancel-in-progress: false` : `grubano-cron-sweep-positions`, `grubano-cron-sweep-order-emails` (timeout 5 min chacun), `grubano-cron-daily`, `grubano-cron-monthly`. `daily` et `monthly` : `timeout-minutes: 15` ;
+les steps suivant le premier ont `if: !cancelled()` pour qu'un échec ne masque pas les autres
+(le job reste ROUGE).
+
+**Succès strict** : un 200 n'est « ok » que si le corps est un OBJET JSON (HTML, texte, tableau → erreur) et
+porte le marqueur de la route : `ok === true` (booléen strict) pour sweep, confirm-sweep, creator-payouts,
+onboarding-nudges, ghost-orders, stale-alerts, reconcile-refunds, franchise-settlements, creator-earnings ;
+tableau `invoices` pour invoices/generate. (La spec `ledger-check` de `cron-http-call.js` n'est appelée par
+aucun step : `ledger-check-probe.js` fait son propre appel HTTP et sa propre classification.) `gated` doit être
+le booléen `true`. Sorties disabled/blocked = annotation `::warning::` (visible dans le résumé du run).
+
+**« disabled » ≠ authentification vérifiée** : sur creator-payouts, franchise-settlements, creator-earnings,
+onboarding-nudges et stale-alerts, le test du drapeau précède le contrôle du jeton. Un jeton faux ou expiré y
+apparaît donc « disabled » (vert + warning). Il est détecté par confirm-sweep, ghost-orders et reconcile-refunds
+(même jeton, non gatés) qui passent alors au rouge dans le même run.
+
+**Production refusée aussi au niveau step** : les jobs ne transmettent PAS `CRON_ALLOW_PRODUCTION` à la
+re-vérification par step (`cron-http-call.js`, scripts) ; même si le job `guard` acceptait l'attestation, aucun
+step n'appellerait la production (fail-safe délibéré : des crons production exigeraient un changement de code explicite).

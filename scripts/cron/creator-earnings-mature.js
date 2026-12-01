@@ -14,7 +14,9 @@
 //   ALERT_EMAIL            optional — recap mail when something moved
 //   SMTP_HOST/USER/PASS    existing app transport
 //
-// EXIT CODES: 0 = pass succeeded (even if 0 rows moved) ; 1 = network/HTTP/SMTP error.
+// EXIT CODES: 0 = pass succeeded (even if 0 rows moved) ; 1 = network/HTTP/SMTP error ;
+//   3 = DISABLED by design (404 {"error":"Not found"}: CREATOR_ENABLED is off) — R107, see
+//   cron-outcome.js. Any OTHER non-200 stays 1. cPanel logs with `>> log 2>&1`, so 3 is harmless there.
 
 'use strict'
 
@@ -62,6 +64,10 @@ if (!TARGET.ok) {
   process.exit(1)
 }
 const SITE_URL    = TARGET.base
+// R107 — load the outcome classifier NOW, before any network call: a file missing after a partial
+// FTP sync must fail HERE, not after the maturation/invoicing request already went out.
+const { classifyOutcome, exitCodeFor } = require(path.join(__dirname, 'cron-outcome.js'))
+const { SPECS } = require(path.join(__dirname, 'cron-http-call.js'))
 const ALERT_EMAIL = (process.env.ALERT_EMAIL || '').trim()
 
 if (!TOKEN) {
@@ -115,7 +121,14 @@ function postJson(rawUrl, headers, body) {
     process.exit(1)
   }
 
-  if (res.status !== 200 || !res.parsed || res.parsed.ok !== true) {
+  // R107 — a feature flag OFF by design is not an error: classify it (classifier loaded right after the guard).
+  const verdict = classifyOutcome({ status: res.status, body: res.parsed ?? res.body }, SPECS['creator-earnings-mature'])
+  if (verdict.kind === 'disabled') {
+    console.log(`[EARNINGS CRON] DISABLED (${verdict.reason}) — CREATOR_ENABLED is off, nothing to mature.`)
+    process.exit(exitCodeFor('disabled'))
+  }
+
+  if (res.status !== 200 || !res.parsed || res.parsed.ok !== true || verdict.kind !== 'ok') {
     console.error(`[EARNINGS CRON] HTTP ${res.status} — response: ${String(res.body).slice(0, 400)}`)
     process.exit(1)
   }
