@@ -266,6 +266,9 @@ describe('B2 — the three cron scripts: the silent production default is gone, 
       const dir = join(root, 'scripts', 'cron')
       mkdirSync(dir, { recursive: true })
       copyFileSync(GUARD_PATH, join(dir, 'cron-target-guard.js'))
+      // R107: the two scripts load cron-outcome.js / cron-http-call.js right after the guard (deploy ships scripts/cron/*.js).
+      copyFileSync('scripts/cron/cron-outcome.js', join(dir, 'cron-outcome.js'))
+      copyFileSync('scripts/cron/cron-http-call.js', join(dir, 'cron-http-call.js'))
       copyFileSync(script, join(dir, 'entry.js'))
       const r = spawnSync(process.execPath, [join(dir, 'entry.js')], {
         cwd: root,
