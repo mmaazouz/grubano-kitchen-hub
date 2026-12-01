@@ -9,12 +9,13 @@ name: Grubano — Cron scheduler (staging)
 # REFUSED and the whole workflow stops at `guard`.
 #
 # Every job is IDEMPOTENT and NO-OP when its feature flag is OFF, so extra runs are harmless.
-# R107 — HOW A FLAG-OFF ROUTE ANSWERS DEPENDS ON THE ROUTE: creator/franchise routes answer
-# 404 {"error":"Not found"} when the ROLE is masked (CREATOR_ENABLED / FRANCHISE_ENABLED off)
-# and 403 {"gated":true} when only the money flag is off; onboarding-nudges answers 200
+# R107 — HOW A FLAG-OFF ROUTE ANSWERS DEPENDS ON THE ROUTE (founder rules 2026-12-01): the
+# creator/franchise routes answer 404 with the EXACT body {"error":"Not found"} when the ROLE
+# is masked (CREATOR_ENABLED / FRANCHISE_ENABLED off); onboarding-nudges answers 200
 # {"gated":true}; stale-alerts answers 200 {"enabled":false}. These are "disabled" (expected,
-# the step stays green). EVERYTHING ELSE that is not the documented success is a REAL ERROR and
-# turns the step RED: 401, a 403 WITHOUT gated:true (= auth failure), 429, 400, 5xx, network.
+# the step stays green, with a ::warning title=cron <name> annotation). EVERYTHING ELSE that is
+# not the documented success is a REAL ERROR and turns the step RED: any other 404 or 409, 401,
+# ANY 403 (403 {"gated":true} included), 429, 400, 5xx, HTML, network.
 # The calls go through scripts/cron/cron-http-call.js (one spec per endpoint, one log line,
 # never the body/headers/token) and scripts/cron/cron-step.js (exit 0 ok, 3 disabled, 4
 # documented business block, anything else = failure). There is no `|| echo` any more: a

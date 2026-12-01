@@ -9,11 +9,13 @@
 
    THE MODEL. A response is classified into exactly one of four KINDS:
      ok        the documented success status
-     disabled  a feature flag is OFF by design (the route says so: 404 {"error":"Not found"}
-               or 403 {"gated":true} or 200 {"gated":true}) — expected, not a failure
+     disabled  a feature flag is OFF by design (the route says so: 404 with the EXACT body
+               {"error":"Not found"} — nothing more, nothing less — or 200 {"gated":true} /
+               200 {"enabled":false}) — expected, not a failure
      blocked   a documented BUSINESS block (invoices 409 code=legal_identity_incomplete)
-     error     EVERYTHING ELSE: 401, 403 without gated:true (= auth failure), 429, 400, 5xx,
-               a network error, an unparsable body where a field was required.
+     error     EVERYTHING ELSE (founder rules 2026-12-01): every other 404 / 409, 401, 403
+               (INCLUDING 403 {"gated":true}), 429, 400, 5xx, HTML, a network error, an
+               unparsable body where a field was required.
 
    EXIT CODES (shared by cron-http-call.js and the three cron scripts; cron-step.js maps them):
      EXIT_OK        0   success
@@ -28,7 +30,9 @@
    A spec lists, per kind, the accepted responses. An entry is either a bare HTTP status
    (number) or { status, field, equals } which additionally requires that JSON field to be
    strictly equal to `equals` (strict: "true" is not true), or { status, field, isArray: true }
-   which requires that field to be an array. A SUCCESS (kind ok) additionally requires the body
+   which requires that field to be an array, or { status, exact: {...} } which requires the parsed
+   body to be a plain object whose OWN keys are exactly those of `exact`, each strictly equal
+   (deep-exact: an extra key, a different case or an HTML page does not match). A SUCCESS (kind ok) additionally requires the body
    to be a JSON OBJECT (not HTML, not text, not an array): a 200 from a proxy or an error page
    must never read as success. Precedence: disabled, then blocked, then ok — so that
    `200 {gated:true}` is reported as disabled rather than ok.
@@ -54,6 +58,12 @@ function parseBody(body) {
 function matches(entry, status, parsed) {
   const e = typeof entry === 'number' ? { status: entry } : entry
   if (!e || e.status !== status) return false
+  if (Object.prototype.hasOwnProperty.call(e, 'exact')) {
+    if (!isPlainObject(parsed)) return false
+    const want = Object.keys(e.exact)
+    if (Object.keys(parsed).length !== want.length) return false
+    return want.every((k) => Object.prototype.hasOwnProperty.call(parsed, k) && parsed[k] === e.exact[k])
+  }
   if (Object.prototype.hasOwnProperty.call(e, 'field')) {
     if (!parsed || !Object.prototype.hasOwnProperty.call(parsed, e.field)) return false
     if (e.isArray) return Array.isArray(parsed[e.field])
@@ -66,6 +76,7 @@ function isPlainObject(p) { return !!p && typeof p === 'object' && !Array.isArra
 
 function describe(entry) {
   if (typeof entry === 'number') return `status ${entry}`
+  if (Object.prototype.hasOwnProperty.call(entry, 'exact')) return `status ${entry.status} with the exact body ${JSON.stringify(entry.exact)}`
   if (entry.isArray) return `status ${entry.status} with ${entry.field}[]`
   return Object.prototype.hasOwnProperty.call(entry, 'field')
     ? `status ${entry.status} with ${entry.field}=${JSON.stringify(entry.equals)}`
@@ -93,7 +104,7 @@ function classifyOutcome(res, spec) {
   const okStatus = (s.ok || []).some((e) => (typeof e === 'number' ? e : e && e.status) === status)
   if (okStatus) reason = `status ${status} without the expected JSON success body`
   if (status === 401) reason += ' (authentication refused)'
-  else if (status === 403) reason += ' (forbidden without a gated flag: authentication failure, not a disabled feature)'
+  else if (status === 403) reason += ' (forbidden)'
   else if (status === 429) reason += ' (rate limited)'
   else if (status >= 500) reason += ' (server error)'
   return { kind: 'error', reason }
