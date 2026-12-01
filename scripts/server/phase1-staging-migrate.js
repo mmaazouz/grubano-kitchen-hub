@@ -33,6 +33,8 @@ const path = require('path')
 const zlib = require('zlib')
 const crypto = require('crypto')
 const { execFileSync } = require('child_process')
+// R110 — dumps and the transient credential file are owner-only (0600, dir 0700), created exclusively (see private-file.js).
+const { ensurePrivateDir, writePrivateFile, openPrivateFile } = require('./private-file')
 
 // ── env: DATABASE_URL + NEXTAUTH_URL from process env or .env.local (cwd, then app root)
 if (!process.env.DATABASE_URL || !process.env.NEXTAUTH_URL) {
@@ -149,22 +151,50 @@ function failReport(step, changed, action) {
     }
 
     // ── STEP 4-9 — FRESH BACKUP (30/08 preserved via timestamped filename) ────
-    fs.mkdirSync(BACKUP_DIR, { recursive: true })
+    // R110 — a NEW directory is created 0700; an EXISTING one is never chmodded (it could be $HOME or an app root):
+    // it must already be a private, owned, real directory, otherwise refuse (nothing has been written yet).
+    try { ensurePrivateDir(BACKUP_DIR) } catch (e) {
+      await prisma.$disconnect()
+      return failReport('4 backup: backup directory not private (' + String(e.message || e).split('\n')[0].slice(0, 160) + ')', 'NO', 'use a DEDICATED backup directory and chmod 700 it yourself')
+    }
     const stamp = new Date().toISOString().replace(/[:T]/g, '-').replace(/\..+/, '')
     const sqlPath = path.join(BACKUP_DIR, `staging-pre-phase1-${stamp}.sql`)
     const gzPath = sqlPath + '.gz'
     const cnfPath = path.join(BACKUP_DIR, `.my-${stamp}.cnf`)
-    fs.writeFileSync(cnfPath,
+    try {
+      writePrivateFile(cnfPath,
       `[client]\nhost=${url.hostname}\nport=${url.port || 3306}\nuser=${decodeURIComponent(url.username)}\npassword="${decodeURIComponent(url.password)}"\n`,
-      { mode: 0o600 })
+      )
+    } catch (e) {
+      // R110 — EEXIST = another run owns that path: never delete it. Anything else: our own partial file.
+      await prisma.$disconnect()
+      if (isExists(e)) return failReport('4 backup: target file already exists (never overwritten): ' + cnfPath, 'NO', 'retry in a second')
+      cleanup(cnfPath)
+      return failReport('4 backup: credential file not created privately (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')', 'NO')
+    }
+    let sqlFd = null
+    try {
+      sqlFd = openPrivateFile(sqlPath)
+    } catch (e) {
+      cleanup(cnfPath) // ours (created above)
+      await prisma.$disconnect()
+      if (isExists(e)) return failReport('4 backup: target file already exists (never overwritten): ' + sqlPath, 'NO', 'retry in a second')
+      cleanup(sqlPath)
+      return failReport('4 backup: dump file not created privately (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')', 'NO')
+    }
     try {
       execFileSync(MYSQLDUMP, ['--defaults-extra-file=' + cnfPath, '--single-transaction', '--quick', '--routines', '--triggers', '--default-character-set=utf8mb4', dbName],
-        { stdio: ['ignore', fs.openSync(sqlPath, 'w'), 'pipe'], maxBuffer: 1024 * 1024 * 1024 })
+        { stdio: ['ignore', sqlFd, 'pipe'], maxBuffer: 1024 * 1024 * 1024 })
     } catch (e) {
+      if (sqlFd !== null) { try { fs.closeSync(sqlFd) } catch {} sqlFd = null }
       try { fs.unlinkSync(cnfPath) } catch {}
+      cleanup(sqlPath) // ours (created exclusively above): never leave a partial dump behind
       await prisma.$disconnect()
       return failReport('4 backup: mysqldump failed (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')', 'NO', 'check mysqldump availability / credentials')
-    } finally { try { fs.unlinkSync(cnfPath) } catch {} }
+    } finally {
+      if (sqlFd !== null) { try { fs.closeSync(sqlFd) } catch {} }
+      try { fs.unlinkSync(cnfPath) } catch {}
+    }
 
     const sqlText = fs.readFileSync(sqlPath, 'utf8')
     const sizeBytes = Buffer.byteLength(sqlText)
@@ -175,10 +205,16 @@ function failReport(step, changed, action) {
     if (insertCount < 1) { cleanup(sqlPath); await prisma.$disconnect(); return failReport('9 backup: 0 INSERT statements (empty dump)', 'NO') }
     // gzip via zlib + integrity (decompress round-trip must equal the source).
     const gz = zlib.gzipSync(Buffer.from(sqlText))
-    fs.writeFileSync(gzPath, gz)
+    try { writePrivateFile(gzPath, gz) } catch (e) {
+      cleanup(sqlPath) // ours
+      await prisma.$disconnect()
+      if (isExists(e)) return failReport('4 backup: target file already exists (never overwritten): ' + gzPath, 'NO', 'retry in a second')
+      cleanup(gzPath)
+      return failReport('4 backup: .gz not created privately (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')', 'NO')
+    }
     let gzOk = false
     try { gzOk = zlib.gunzipSync(fs.readFileSync(gzPath)).equals(Buffer.from(sqlText)) } catch { gzOk = false }
-    if (!gzOk) { cleanup(sqlPath); await prisma.$disconnect(); return failReport('7 backup: gzip integrity check failed', 'NO') }
+    if (!gzOk) { cleanup(sqlPath); cleanup(gzPath); await prisma.$disconnect(); return failReport('7 backup: gzip integrity check failed', 'NO') }
     cleanup(sqlPath) // keep only the .gz
     const gzSize = fs.statSync(gzPath).size
     console.log(`[phase1-migrate] backup: ${gzPath} (${(gzSize / 1024).toFixed(1)} KB gz, ${insertCount} INSERTs, dump completed)`)
@@ -231,6 +267,7 @@ function failReport(step, changed, action) {
 })()
 
 function cleanup(p) { try { fs.unlinkSync(p) } catch {} }
+function isExists(e) { return !!e && e.code === 'EEXIST' }
 
 async function verifyColumns(colInfo) {
   const src = await colInfo('LoyaltyTransaction', 'sourceEventId')
