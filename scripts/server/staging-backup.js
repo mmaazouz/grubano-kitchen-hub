@@ -47,6 +47,8 @@ const path = require('path')
 const zlib = require('zlib')
 const crypto = require('crypto')
 const { execFileSync } = require('child_process')
+// R107 — dumps and the transient credential file are owner-only (0600, dir 0700), created exclusively.
+const { ensurePrivateDir, writePrivateFile, openPrivateFile } = require('./private-file')
 
 // ── env: DATABASE_URL + NEXTAUTH_URL from process env or .env.local (cwd, then app root)
 if (!process.env.DATABASE_URL || !process.env.NEXTAUTH_URL) {
@@ -74,6 +76,7 @@ const LABEL = (labelIdx >= 0 && ARGS[labelIdx + 1] ? ARGS[labelIdx + 1] : 'manua
 
 function maskDsn(dsn) { try { const u = new URL(dsn); return `${u.protocol}//***:***@${u.host}${u.pathname}` } catch { return '(unparseable, masked)' } }
 function cleanup(p) { try { fs.unlinkSync(p) } catch {} }
+function isExists(e) { return !!e && e.code === 'EEXIST' }
 function pass(o) {
   console.log('========================================')
   console.log('GRUBANO STAGING BACKUP')
@@ -157,7 +160,11 @@ function fail(step, action) {
   const totalRows = [...live.values()].reduce((a, b) => a + b, 0)
 
   // ── 4. mysqldump → .sql (0600 cnf, deleted in finally) ───────────────────
-  fs.mkdirSync(BACKUP_DIR, { recursive: true })
+  // R107 — a NEW directory is created 0700; an EXISTING one is never chmodded (it could be $HOME or an
+  // app root): it must already be a private, owned, real directory, otherwise refuse.
+  try { ensurePrivateDir(BACKUP_DIR) } catch (e) {
+    return fail('4 backup: backup directory not private (' + String(e.message || e).split('\n')[0].slice(0, 160) + ')', 'use a DEDICATED backup directory and chmod 700 it yourself')
+  }
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').replace(/\..+/, '')
   // PROD-3 — the TARGET is in the filename: a production dump must never be mistaken for a
   // staging one in ~/grubano-backups, least of all by whoever is choosing what to restore.
@@ -165,16 +172,36 @@ function fail(step, action) {
   const gzPath = sqlPath + '.gz'
   if (fs.existsSync(gzPath) || fs.existsSync(sqlPath)) return fail('4 backup: target file already exists (never overwritten): ' + gzPath, 'retry in a second')
   const cnfPath = path.join(BACKUP_DIR, `.my-${stamp}.cnf`)
-  fs.writeFileSync(cnfPath,
-    `[client]\nhost=${url.hostname}\nport=${url.port || 3306}\nuser=${decodeURIComponent(url.username)}\npassword="${decodeURIComponent(url.password)}"\n`,
-    { mode: 0o600 })
+  try {
+    writePrivateFile(cnfPath,
+      `[client]\nhost=${url.hostname}\nport=${url.port || 3306}\nuser=${decodeURIComponent(url.username)}\npassword="${decodeURIComponent(url.password)}"\n`,
+    )
+  } catch (e) {
+    // R107 — EEXIST = another run owns that path: never delete it. Anything else: our own partial file.
+    if (isExists(e)) return fail('4 backup: target file already exists (never overwritten): ' + cnfPath, 'retry in a second')
+    cleanup(cnfPath)
+    return fail('4 backup: credential file not created privately (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')')
+  }
+  let sqlFd = null
+  try {
+    sqlFd = openPrivateFile(sqlPath)
+  } catch (e) {
+    cleanup(cnfPath) // ours (created above)
+    if (isExists(e)) return fail('4 backup: target file already exists (never overwritten): ' + sqlPath, 'retry in a second')
+    cleanup(sqlPath)
+    return fail('4 backup: dump file not created privately (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')')
+  }
   try {
     execFileSync(MYSQLDUMP, ['--defaults-extra-file=' + cnfPath, '--single-transaction', '--quick', '--routines', '--triggers', '--default-character-set=utf8mb4', dbName],
-      { stdio: ['ignore', fs.openSync(sqlPath, 'w'), 'pipe'], maxBuffer: 1024 * 1024 * 1024 })
+      { stdio: ['ignore', sqlFd, 'pipe'], maxBuffer: 1024 * 1024 * 1024 })
   } catch (e) {
+    if (sqlFd !== null) { try { fs.closeSync(sqlFd) } catch {} sqlFd = null }
     cleanup(cnfPath); cleanup(sqlPath)
     return fail('4 backup: mysqldump failed (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')', 'check mysqldump availability / credentials')
-  } finally { cleanup(cnfPath) }
+  } finally {
+    if (sqlFd !== null) { try { fs.closeSync(sqlFd) } catch {} }
+    cleanup(cnfPath)
+  }
 
   // ── 5. verify the dump ───────────────────────────────────────────────────
   const sqlText = fs.readFileSync(sqlPath, 'utf8')
@@ -191,7 +218,12 @@ function fail(step, action) {
   if (missingInsert.length) { cleanup(sqlPath); return fail('5 manifest: non-empty table(s) without INSERT in dump: ' + missingInsert.slice(0, 8).join(',') + (missingInsert.length > 8 ? '…' : ''), 'dump privileges / truncated?') }
   // gzip via zlib + round-trip equality; sha256 of the .gz (what the founder downloads).
   const gz = zlib.gzipSync(Buffer.from(sqlText))
-  fs.writeFileSync(gzPath, gz)
+  try { writePrivateFile(gzPath, gz) } catch (e) {
+    cleanup(sqlPath) // ours
+    if (isExists(e)) return fail('5 verify: target file already exists (never overwritten): ' + gzPath, 'retry in a second')
+    cleanup(gzPath)
+    return fail('5 verify: .gz not created privately (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')')
+  }
   let gzOk = false
   try { gzOk = zlib.gunzipSync(fs.readFileSync(gzPath)).equals(Buffer.from(sqlText)) } catch { gzOk = false }
   if (!gzOk) { cleanup(sqlPath); cleanup(gzPath); return fail('5 verify: gzip integrity check failed') }
