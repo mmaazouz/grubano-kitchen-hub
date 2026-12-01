@@ -50,8 +50,8 @@ const CRON_CONFIG_40DA45E: Record<string, string> = {
      THE WORKFLOW HALF OF THIS PIN IS DUPLICATED IN tests/claims-r13-absent-surfaces.test.ts. I moved this copy
      first and the full suite caught the other one — the T-108 shape, paid again: a control in two places is a
      control that gets half-updated. Whoever moves one must move the other. */
-  /* R107 — cron.yml: false successes fixed, job-level concurrency (founder decision 2026-12-01). Every curl / `|| echo` replaced by scripts/cron/cron-http-call.js + cron-step.js (exit 0/1/3/4), workflow-level concurrency replaced by per-job groups. Schedules unchanged, no secret added, guard job unchanged, no claims/auto-approve call. */
-  '.github/workflows/cron.yml':                 '7b4fc741484e5799aa84c5d126f7ce2fa08066100a9b869b5c1eda276184fb7f',
+  /* R107 — cron.yml: false successes fixed, job-level concurrency (founder decision 2026-12-01). Every curl / `|| echo` replaced by scripts/cron/cron-http-call.js + cron-step.js (exit 0/1/3/4), workflow-level concurrency replaced by per-job groups. Schedules unchanged, no secret added, guard job unchanged, no claims/auto-approve call (founder rules 2026-12-01: exact 404, no 403 tolerance). */
+  '.github/workflows/cron.yml':                 'ab853a474a4e410431479c0e9d9cc6feee4bc3bc392a85f75d6f3b740f9c3cca',
   /* PROD-2 (2026-09-29) — deploy-production.yml MOVED, deliberately and on the founder's GO-TO-PRODUCTION decision. Production had never run and was NOT the proven staging pipeline: it lacked the three FTP exclusions that each fix a measured sync-aborting failure, it WROTE an .htaccess it did not exclude, its only blocking gate was a curl of an auth-gated page that returns 200 from any build, and it had no SSH-independent restart. Ported from deploy-staging.yml, plus one gate staging does not have (the database must be reachable through the DEPLOYED Prisma client). deploy-staging.yml is UNCHANGED in this lot — its hash above is the same. What this pin protects is intact: nothing new RUNS against staging, and no schedule, job, workflow or secret was added. */
   '.github/workflows/deploy-production.yml':    'c37f9c7b6b164e1bb84405871e591ce2192841400111a30078c152a9a4356870',
   // D′ L5 — moved from 03912758…7813 (40da45e): the staging workflow now also copies lib/claims-payable-core.js into
@@ -69,14 +69,14 @@ const CRON_CONFIG_40DA45E: Record<string, string> = {
   '.github/workflows/internal-token-probe.yml': 'd171c534104f46fb3ac60b910bb12fcea98f3aebe61fbca556a5762e4d19db65',
   '.github/workflows/refund-rehearsal.yml':     '5d825384520defb44f6977324e92a2555b667204f1e4db35da9724ca1ca235a4',
   '.github/workflows/tests.yml':                '593120f3009bca35eac5be8556710036d2aec9644e88538333b5a44e0be26287',
-  /* R107 — three NEW library/entry files of scripts/cron (founder decision 2026-12-01): cron-outcome.js (classification + exit codes), cron-http-call.js (the one HTTP caller of cron.yml, re-validates BASE with the guard), cron-step.js (maps exit 0/3/4 to green, anything else to red). cron-target-guard.js is UNCHANGED. */
-  'scripts/cron/cron-http-call.js':             'c6491a24a3e0cf74453fb029fdc91e781c6f6de967b85e9eb191f7d292cebfa7',
-  'scripts/cron/cron-outcome.js':               '451bfe59e22f4464687840c5bcac4b592397978349a5dec9b82e31a5899d026b',
-  'scripts/cron/cron-step.js':                  '2453ed04869043f7f9464ef3989788d60518030cea5d4ba24ee765f2f2853d7b',
+  /* R107 — three NEW library/entry files of scripts/cron (founder decision 2026-12-01): cron-outcome.js (classification + exit codes), cron-http-call.js (the one HTTP caller of cron.yml, re-validates BASE with the guard), cron-step.js (maps exit 0/3/4 to green, anything else to red). cron-target-guard.js is UNCHANGED (founder rules 2026-12-01: exact 404, no 403 tolerance — cron-outcome/http-call/step + creator-earnings-mature + monthly-invoices re-pinned). */
+  'scripts/cron/cron-http-call.js':             '35afe40b3c42d93b7197aa3cc8a0fd2d7faa02e1e67b1c34bbf6e3a8f47e89b9',
+  'scripts/cron/cron-outcome.js':               '0725e07e9dac554ee7c1852eb3df1a61c4c77543667e2348c43b2fac4d603112',
+  'scripts/cron/cron-step.js':                  '5648fb1878c09335c2e5afdb9bbe8ce05b71fbc21fd9ee876085900df6412659',
   'scripts/cron/cron-target-guard.js':          '0f6a3f69020caff6ae47920a617b5d8021ec36242406fd6fefd9cddb8011f6ae',
-  'scripts/cron/creator-earnings-mature.js':    '1927b4b091c819816afc18bfed511280513c24543110db7f06ab6dae9469c924',
-  'scripts/cron/ledger-check-probe.js':         '533f7f62f929fcada48ff14ed4e4f9d3c88b059c15c6944e4dad178faaebfd2a',
-  'scripts/cron/monthly-invoices.js':           'f1d8ff11ef0001332103c51de1569cd9d1ab5da37bfe2ac0ba4c74688cdd5000',
+  'scripts/cron/creator-earnings-mature.js':    'dee48b161a4bc34515102d2ad20b4cb09fb3555922e6fb8abe66bb195b9ce9ab',
+  'scripts/cron/ledger-check-probe.js':         'fddb66afbcdbcddb1a38d6dad8e6e55cf1ab33131892ac07bb3b4566e891429e',
+  'scripts/cron/monthly-invoices.js':           '403d7404af4454fc65a4857fb9726c8b41c3dcdb8479022192c70bb10668d6cb',
 }
 
 const CLOSURE_REFERENCES = /\b(listMissingClaimClosureNotices|sendClaimClosureEmail|markClaimsForRevertedRefundRow)\b|claim_closure_record/

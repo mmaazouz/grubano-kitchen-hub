@@ -17,7 +17,10 @@
    follow them): a 3xx is an error.
 
    OUTPUT  exactly ONE line:  <name> → HTTP <code> (<kind>: <reason>)
-   NEVER the body, the headers or the token.
+           disabled / blocked are emitted as a GitHub annotation so they show in the run summary:
+           ::warning title=cron <name>::<name> → HTTP <code> (<kind>: <reason>)
+   NEVER the body, the headers or the token. A 403 (even {"gated":true}) is an ERROR; a 404 is
+   « disabled » only with the exact body {"error":"Not found"} (founder rules 2026-12-01).
    EXIT    0 ok · 1 error · 3 disabled (flag off by design) · 4 blocked — see cron-outcome.js.
            cron-step.js turns 0/3/4 into a green step and anything else into a red one.
 
@@ -31,11 +34,11 @@ const { classifyOutcome, exitCodeFor, EXIT_ERROR } = require(path.join(__dirname
 
 const TIMEOUT_MS = 60_000
 
-/* Gated route : a 403 only counts as « disabled » when the body says gated:true. */
-const GATED_403 = { status: 403, field: 'gated', equals: true }
-/* Role masked by a flag (P0-06 doctrine Q8): the route answers 404 {"error":"Not found"}. A bare 404
-   WITHOUT that body (route not deployed, HTML 404 page) stays a REAL ERROR. */
-const MASKED_404 = { status: 404, field: 'error', equals: 'Not found' }
+/* Founder rules 2026-12-01: NO 403 is ever tolerated (403 {"gated":true} included: it is a RED step).
+   Role masked by a flag (P0-06 doctrine Q8): the route answers 404 with the EXACT body
+   {"error":"Not found"} (own keys exactly {error}, value exactly "Not found"). Any other 404 (extra
+   key, other case, HTML page, empty, route not deployed) stays a REAL ERROR. */
+const MASKED_404 = { status: 404, exact: { error: 'Not found' } }
 
 /* R107 review: a 200 is NOT enough. Success needs a JSON OBJECT body and, wherever every 200 path of
    the route returns a marker, that marker (`ok: true`, strictly boolean). */
@@ -45,12 +48,12 @@ const OK_TRUE = { status: 200, field: 'ok', equals: true }
 const SPECS = {
   'positions-sweep':          { ok: [OK_TRUE] },
   'orders-confirm-sweep':     { ok: [OK_TRUE] },
-  'creator-payouts':          { ok: [OK_TRUE], disabled: [MASKED_404, GATED_403] },
+  'creator-payouts':          { ok: [OK_TRUE], disabled: [MASKED_404] },
   'onboarding-nudges':        { ok: [OK_TRUE], disabled: [{ status: 200, field: 'gated', equals: true }] },
   'reconcile-ghost-orders':   { ok: [OK_TRUE] },
   'claims-stale-alerts':      { ok: [OK_TRUE], disabled: [{ status: 200, field: 'enabled', equals: false }] },
   'claims-reconcile-refunds': { ok: [OK_TRUE] },
-  'franchise-settlements':    { ok: [OK_TRUE], disabled: [MASKED_404, GATED_403] },
+  'franchise-settlements':    { ok: [OK_TRUE], disabled: [MASKED_404] },
   'ledger-check':             { ok: [200] },  // JSON object only: ok:false is the script's alert-mail case
   'creator-earnings-mature':  { ok: [OK_TRUE], disabled: [MASKED_404] },
   'invoices-generate':        { ok: [{ status: 200, field: 'invoices', isArray: true }], blocked: [{ status: 409, field: 'code', equals: 'legal_identity_incomplete' }] },
@@ -118,7 +121,10 @@ async function run({ argv, env, fetchImpl, out, err }) {
   const verdict = classifyOutcome({ status, body }, specObj)
   const line = `${name} → HTTP ${status} (${verdict.kind}: ${verdict.reason})`
   // disabled / blocked are EXPECTED but mean the job did NOT run: surface them in the run summary.
-  stdout(verdict.kind === 'disabled' || verdict.kind === 'blocked' ? `::warning::${line}` : line)
+  // The reason is built from the status and a field NAME only (never the body); newlines stripped anyway.
+  const safeLine = line.replace(/[\r\n%]+/g, ' ')
+  const safeName = String(name).replace(/[\r\n%,:]+/g, ' ')
+  stdout(verdict.kind === 'disabled' || verdict.kind === 'blocked' ? `::warning title=cron ${safeName}::${safeLine}` : safeLine)
   return exitCodeFor(verdict.kind)
 }
 

@@ -139,12 +139,13 @@ function postJson(rawUrl, headers, body) {
   // R107 — a documented business block is not a crash: classify it (classifier loaded right after the guard).
   const verdict = classifyOutcome({ status: res.status, body: res.parsed ?? res.body }, SPECS['invoices-generate'])
   if (verdict.kind === 'blocked') {
+    console.log(`::warning title=cron monthly-invoices::monthly-invoices → HTTP ${res.status} (blocked: ${String(verdict.reason).replace(/[\r\n%]+/g, ' ')})`)
     console.error(`[INVOICE CRON] BLOCKED (${verdict.reason}) — no invoice generated for ${targetMonth}.`)
     process.exit(exitCodeFor('blocked'))
   }
 
   if (res.status !== 200 || !res.parsed || verdict.kind !== 'ok') {
-    console.error(`[INVOICE CRON] HTTP ${res.status} — response: ${String(res.body).slice(0, 400)}`)
+    console.error(`[INVOICE CRON] HTTP ${res.status} — response (escaped, one line): ${JSON.stringify(String(res.body).slice(0, 400))}`)
     process.exit(1)
   }
 

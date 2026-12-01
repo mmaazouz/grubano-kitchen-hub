@@ -15,7 +15,7 @@
 //   SMTP_HOST/USER/PASS    existing app transport
 //
 // EXIT CODES: 0 = pass succeeded (even if 0 rows moved) ; 1 = network/HTTP/SMTP error ;
-//   3 = DISABLED by design (404 {"error":"Not found"}: CREATOR_ENABLED is off) — R107, see
+//   3 = DISABLED by design (404 with the EXACT body {"error":"Not found"}: CREATOR_ENABLED is off) — R107, see
 //   cron-outcome.js. Any OTHER non-200 stays 1. cPanel logs with `>> log 2>&1`, so 3 is harmless there.
 
 'use strict'
@@ -124,12 +124,13 @@ function postJson(rawUrl, headers, body) {
   // R107 — a feature flag OFF by design is not an error: classify it (classifier loaded right after the guard).
   const verdict = classifyOutcome({ status: res.status, body: res.parsed ?? res.body }, SPECS['creator-earnings-mature'])
   if (verdict.kind === 'disabled') {
+    console.log(`::warning title=cron creator-earnings-mature::creator-earnings-mature → HTTP ${res.status} (disabled: ${String(verdict.reason).replace(/[\r\n%]+/g, ' ')})`)
     console.log(`[EARNINGS CRON] DISABLED (${verdict.reason}) — CREATOR_ENABLED is off, nothing to mature.`)
     process.exit(exitCodeFor('disabled'))
   }
 
   if (res.status !== 200 || !res.parsed || res.parsed.ok !== true || verdict.kind !== 'ok') {
-    console.error(`[EARNINGS CRON] HTTP ${res.status} — response: ${String(res.body).slice(0, 400)}`)
+    console.error(`[EARNINGS CRON] HTTP ${res.status} — response (escaped, one line): ${JSON.stringify(String(res.body).slice(0, 400))}`)
     process.exit(1)
   }
 

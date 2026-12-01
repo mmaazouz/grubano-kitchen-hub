@@ -130,24 +130,33 @@ suit pas les redirections ; imprime UNE ligne, jamais le corps/en-têtes/token) 
 `scripts/cron/cron-step.js`. Classification dans `scripts/cron/cron-outcome.js`.
 
 **Codes de sortie** : `0` ok · `1` erreur réelle (step ROUGE) · `3` désactivé par design
-(flag OFF, step vert + ligne de log) · `4` bloqué par règle métier documentée (step vert + ligne
-de log). cPanel redirige vers un log (`>> log 2>&1`) : 3 et 4 y sont inoffensifs.
+(flag OFF, réponse prédéfinie EXACTE ; step vert + annotation `::warning title=cron <nom>::`) · `4`
+bloqué par règle métier documentée (step vert + même annotation). cPanel redirige vers un log (`>> log 2>&1`) : 3 et 4 y sont inoffensifs.
 
 | Tâche | Endpoint | ok | disabled (exit 3) | blocked (exit 4) | error (exit 1) |
 |---|---|---|---|---|---|
 | positions-sweep | POST `/api/logistics/positions/sweep` (Bearer CRON_SECRET) | 200 (no-op flags OFF) | — | — | tout le reste |
 | orders-confirm-sweep | POST `/api/admin/orders/confirm-sweep` | 200 | — | — | tout le reste |
-| creator-payouts | POST `/api/admin/creator-payouts/run` | 200 | 404 `{"error":"Not found"}` (CREATOR_ENABLED off) ; 403 `{gated:true}` (CREATOR_PAYOUT_ENABLED off) | — | 401, 403 SANS `gated:true` (= échec d'auth), 429, 400, 5xx, réseau |
+| creator-payouts | POST `/api/admin/creator-payouts/run` | 200 | 404 avec le corps EXACT `{"error":"Not found"}` (CREATOR_ENABLED off) | — | tout autre 404/409, 401, **tout 403 (y compris `{gated:true}`)**, 429, 400, 5xx, HTML, réseau |
 | onboarding-nudges | POST `/api/admin/onboarding-nudges/run` | 200 | 200 `{gated:true}` | — | tout le reste |
 | reconcile-ghost-orders | GET `/api/admin/reconcile-ghost-orders` | 200 | — | — | tout le reste |
 | claims-stale-alerts | GET `/api/admin/claims/stale-alerts` | 200 | 200 `{enabled:false}` | — | tout le reste |
 | claims-reconcile-refunds | POST `/api/admin/claims/reconcile-refunds` | 200 | — | — | tout le reste |
-| franchise-settlements | POST `/api/admin/franchise-settlements/run` | 200 | 404 `{"error":"Not found"}` (FRANCHISE_ENABLED off) ; 403 `{gated:true}` | — | idem creator-payouts |
+| franchise-settlements | POST `/api/admin/franchise-settlements/run` | 200 | 404 avec le corps EXACT `{"error":"Not found"}` (FRANCHISE_ENABLED off) | — | idem creator-payouts |
 | ledger-check-probe.js | GET `/api/admin/ledger/check` | 200 (`ok:false` → mail d'alerte du script, exit 0) | — | — | tout non-200 |
-| creator-earnings-mature.js | POST `/api/admin/creator-earnings/mature` | 200 | 404 `{"error":"Not found"}` (CREATOR_ENABLED off) → exit 3 | — | tout le reste |
+| creator-earnings-mature.js | POST `/api/admin/creator-earnings/mature` | 200 | 404 avec le corps EXACT `{"error":"Not found"}` (CREATOR_ENABLED off) → exit 3 | — | tout le reste |
 | monthly-invoices.js | POST `/api/admin/invoices/generate` | 200 | — | 409 `code: "legal_identity_incomplete"` → exit 4 | tout le reste (un autre 409 = erreur) |
 
-Un 404 sans le corps `{"error":"Not found"}` (route non déployée, page HTML) reste une ERREUR.
+**Règles fondateur 2026-12-01.** Un 404 n'est toléré (« disabled ») que pour une tâche volontairement
+désactivée ET un corps prédéfini EXACT : objet JSON dont les clés propres sont exactement `{error}` avec la
+valeur exactement `"Not found"` (`{"error":"Not found","x":1}`, `{"error":"not found"}`, page HTML, corps vide
+→ ERREUR). Seules `creator-payouts`, `franchise-settlements` et `creator-earnings-mature` le tolèrent.
+Un 409 n'est toléré (« blocked ») que sur `invoices-generate` avec `code === "legal_identity_incomplete"`.
+Tout autre 404/409, 401, **tout 403 (y compris `{"gated":true}`)**, 5xx, HTML, réponse inattendue = ERREUR
+(exit 1, step rouge). Seuls restent « disabled » deux 200 : `{gated:true}` (onboarding-nudges) et
+`{enabled:false}` (claims-stale-alerts).
+
+Consequence: if CREATOR_ENABLED / FRANCHISE_ENABLED is turned on while CREATOR_PAYOUT_ENABLED / FRANCHISE_SETTLEMENT_ENABLED stays off, the route answers 403 gated and the step goes RED by founder decision (2026-12-01) — turn both on together or accept the red.
 
 **Concurrence** : plus de groupe au niveau workflow (un run « pending » plus récent REMPLAÇAIT un
 run pending plus ancien du même groupe : un sweep */20 pouvait annuler un daily/mensuel en
@@ -160,11 +169,12 @@ porte le marqueur de la route : `ok === true` (booléen strict) pour sweep, conf
 onboarding-nudges, ghost-orders, stale-alerts, reconcile-refunds, franchise-settlements, creator-earnings ;
 tableau `invoices` pour invoices/generate. (La spec `ledger-check` de `cron-http-call.js` n'est appelée par
 aucun step : `ledger-check-probe.js` fait son propre appel HTTP et sa propre classification.) `gated` doit être
-le booléen `true`. Sorties disabled/blocked = annotation `::warning::` (visible dans le résumé du run).
+le booléen `true`. Sorties disabled/blocked = annotation `::warning title=cron <nom>::<nom> → HTTP <code> (<kind>: <raison>)`
+(visible dans le résumé du run, avec le nom de la tâche ET la raison ; jamais le corps).
 
 **« disabled » ≠ authentification vérifiée** : sur creator-payouts, franchise-settlements, creator-earnings,
 onboarding-nudges et stale-alerts, le test du drapeau précède le contrôle du jeton. Un jeton faux ou expiré y
-apparaît donc « disabled » (vert + warning). Il est détecté par confirm-sweep, ghost-orders et reconcile-refunds
+apparaît donc « disabled » (vert + warning) tant que le flag est off. Il est détecté par confirm-sweep, ghost-orders et reconcile-refunds
 (même jeton, non gatés) qui passent alors au rouge dans le même run.
 
 **Production refusée aussi au niveau step** : les jobs ne transmettent PAS `CRON_ALLOW_PRODUCTION` à la

@@ -4,8 +4,9 @@
 
      node scripts/cron/cron-step.js <label> -- <command> [args...]
 
-   Exit-code contract (see cron-outcome.js): 0 → green · 3 (flag off by design) → green with a
-   log line · 4 (documented business block) → green with a log line · anything else (1, a
+   Exit-code contract (see cron-outcome.js): 0 → green · 3 (flag off by design, exact predefined
+   response) → green with a ::warning title=cron <label> annotation · 4 (documented business
+   block) → same · anything else (1, a
    signal, a spawn failure, any other code) → `::error::` + exit 1, so the step goes RED.
    There is deliberately NO `|| echo` anywhere: a failure can no longer be swallowed.
    ═══════════════════════════════════════════════════════════════════════════════ */
@@ -16,10 +17,10 @@ const { EXIT_OK, EXIT_ERROR, EXIT_DISABLED, EXIT_BLOCKED } = require('./cron-out
 /** Pure: translate a child's exit status into { code, message }. */
 function decide(label, status, signal) {
   if (status === EXIT_OK) return { code: 0, message: null }
-  if (status === EXIT_DISABLED) return { code: 0, message: `::warning::${label}: disabled (feature flag off) — expected` }
-  if (status === EXIT_BLOCKED) return { code: 0, message: `::warning::${label}: blocked by documented business rule — expected` }
+  if (status === EXIT_DISABLED) return { code: 0, message: `::warning title=cron ${label}::${label}: disabled (feature flag off, exact predefined response) — expected` }
+  if (status === EXIT_BLOCKED) return { code: 0, message: `::warning title=cron ${label}::${label}: blocked (documented business code) — expected` }
   const how = status === null ? `signal ${signal ?? 'unknown'}` : `exit ${status}`
-  return { code: EXIT_ERROR, message: `::error::${label} failed (${how})` }
+  return { code: EXIT_ERROR, message: `::error title=cron ${label}::${label} failed (${how})` }
 }
 
 function main(argv) {
