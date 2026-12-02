@@ -39,6 +39,11 @@
    (DSN masked, password only in the transient 0600 cnf). Idempotent: every run
    makes a NEW file; a name collision = FAIL, never an overwrite.
    Overrides for LOCAL rehearsal only: MYSQLDUMP_BIN, GRUBANO_BACKUP_DIR.
+
+   R120/R121 — (a) DISK-SPACE GUARD: before creating ANY file the operator refuses to start when the free space of the backup
+   directory (fs.statfsSync) is below max(2 x the live data+index size estimate, 256 MiB). (b) SAFE CLEANUP: every failure path
+   removes ONLY the files THIS run created (claimed before an exclusive 'wx' create, released on EEXIST); a pre-existing file is
+   never deleted, whatever the failure. main() takes { statfs, floorBytes } as FUNCTION PARAMETERS for tests only (never env).
    ═══════════════════════════════════════════════════════════════════════════════ */
 
 const fs = require('fs')
@@ -50,8 +55,9 @@ const { execFileSync } = require('child_process')
 // R107 — dumps and the transient credential file are owner-only (0600, dir 0700), created exclusively.
 const { ensurePrivateDir, writePrivateFile, openPrivateFile } = require('./private-file')
 
-// ── env: DATABASE_URL + NEXTAUTH_URL from process env or .env.local (cwd, then app root)
-if (!process.env.DATABASE_URL || !process.env.NEXTAUTH_URL) {
+// ── env: DATABASE_URL + NEXTAUTH_URL from process env or .env.local (cwd, then app root) — read when main() runs, never on require()
+function loadEnv() {
+  if (process.env.DATABASE_URL && process.env.NEXTAUTH_URL) return
   for (const dir of [process.cwd(), path.join(__dirname, '..', '..')]) {
     const f = path.join(dir, '.env.local')
     if (!fs.existsSync(f)) continue
@@ -63,8 +69,8 @@ if (!process.env.DATABASE_URL || !process.env.NEXTAUTH_URL) {
   }
 }
 
-const MYSQLDUMP = process.env.MYSQLDUMP_BIN || 'mysqldump'
-const BACKUP_DIR = process.env.GRUBANO_BACKUP_DIR || path.join(os.homedir(), 'grubano-backups')
+let MYSQLDUMP = 'mysqldump'
+let BACKUP_DIR = ''
 const ARGS = process.argv.slice(2)
 /* PROD-3 — TARGET. `--production` is the ONLY way to reach the production branch, and it additionally
    requires the attestation sentence below. Absent or misspelt ⇒ STAGING, which is the safe direction:
@@ -75,8 +81,28 @@ const labelIdx = ARGS.indexOf('--label')
 const LABEL = (labelIdx >= 0 && ARGS[labelIdx + 1] ? ARGS[labelIdx + 1] : 'manual').replace(/[^a-z0-9-]/gi, '-').slice(0, 40)
 
 function maskDsn(dsn) { try { const u = new URL(dsn); return `${u.protocol}//***:***@${u.host}${u.pathname}` } catch { return '(unparseable, masked)' } }
-function cleanup(p) { try { fs.unlinkSync(p) } catch {} }
-function isExists(e) { return !!e && e.code === 'EEXIST' }
+/* R121 — OWNERSHIP. A path is removable only if THIS run claimed it while it did not exist (claim() runs right before the
+   exclusive 'wx' create) and the create did not fail with EEXIST (isExists() releases the claim: the file is another run's). */
+const OWN = new Set()
+function claim(p) { if (fs.existsSync(p)) return false; OWN.add(path.resolve(p)); return true }
+function cleanup(p) { const k = path.resolve(p); if (!OWN.has(k)) return; OWN.delete(k); try { fs.unlinkSync(k) } catch {} }
+function cleanupAll() { for (const k of [...OWN]) cleanup(k) }
+function isExists(e) { const x = !!e && e.code === 'EEXIST'; if (x && e.path) OWN.delete(path.resolve(String(e.path))); return x }
+
+/* R121 — DISK-SPACE GUARD (byte-identical with staging-restore.js; tests/r120-* pins the two sources equal).
+   Refuses when the free bytes of `dir` are below max(2 x expectedBytes, floorBytes). Fail-closed: when the free space cannot be
+   measured the run is refused. `statfs` / `floorBytes` are function parameters for tests only. */
+const DISK_FLOOR_BYTES = 256 * 1024 * 1024
+function assertDiskSpace(dir, expectedBytes, { statfs = fs.statfsSync, floorBytes = DISK_FLOOR_BYTES } = {}) {
+  if (typeof statfs !== 'function') return { ok: false, reason: 'cannot measure free disk space (fs.statfsSync needs Node >= 18.15)' }
+  let free
+  try { const st = statfs(dir); free = Number(st.bavail) * Number(st.bsize) } catch (e) { return { ok: false, reason: 'cannot measure free disk space (' + String((e && e.code) || e).slice(0, 40) + ')' } }
+  if (!Number.isFinite(free)) return { ok: false, reason: 'cannot measure free disk space (unreadable statfs)' }
+  const exp = Math.max(0, Number(expectedBytes) || 0)
+  const need = Math.max(2 * exp, floorBytes)
+  if (free < need) return { ok: false, reason: 'not enough free disk space in ' + dir + ': ' + free + ' bytes free < ' + need + ' required (max(2 x ' + exp + ', floor ' + floorBytes + '))', free, need }
+  return { ok: true, free, need }
+}
 function pass(o) {
   console.log('========================================')
   console.log('GRUBANO STAGING BACKUP')
@@ -92,6 +118,7 @@ function pass(o) {
   process.exit(0)
 }
 function fail(step, action) {
+  cleanupAll() // R121 — only the files this run created
   console.log('========================================')
   console.log('GRUBANO STAGING BACKUP')
   console.log('RESULT: FAIL')
@@ -103,7 +130,10 @@ function fail(step, action) {
   process.exit(1)
 }
 
-;(async () => {
+async function main(opts = {}) {
+  loadEnv()
+  MYSQLDUMP = process.env.MYSQLDUMP_BIN || 'mysqldump'
+  BACKUP_DIR = process.env.GRUBANO_BACKUP_DIR || path.join(os.homedir(), 'grubano-backups')
   // ── 1. env ───────────────────────────────────────────────────────────────
   const DSN = process.env.DATABASE_URL
   if (!DSN) return fail('1 env: DATABASE_URL absent', 'run inside ~/app.grubano.com (reads .env.local)')
@@ -143,6 +173,7 @@ function fail(step, action) {
   const prisma = new PrismaClient()
   let tables = []
   const live = new Map()
+  let expectedBytes = 0
   try {
     const rows = await prisma.$queryRawUnsafe(
       'SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = ? ORDER BY TABLE_NAME', dbName, 'BASE TABLE')
@@ -152,6 +183,11 @@ function fail(step, action) {
       const r = await prisma.$queryRawUnsafe('SELECT COUNT(*) AS n FROM `' + t.replace(/`/g, '') + '`')
       live.set(t, Number(r?.[0]?.n ?? 0))
     }
+    // R121 — expected dump size = live data + index bytes (information_schema estimate, READ ONLY); failure => 0 => the floor alone applies
+    try {
+      const sz = await prisma.$queryRawUnsafe('SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) AS b FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?', dbName)
+      expectedBytes = Number(sz?.[0]?.b ?? 0)
+    } catch { expectedBytes = 0 }
   } catch (e) {
     await prisma.$disconnect()
     return fail('3 manifest: live COUNT(*) failed (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')')
@@ -165,6 +201,9 @@ function fail(step, action) {
   try { ensurePrivateDir(BACKUP_DIR) } catch (e) {
     return fail('4 backup: backup directory not private (' + String(e.message || e).split('\n')[0].slice(0, 160) + ')', 'use a DEDICATED backup directory and chmod 700 it yourself')
   }
+  // R121 — disk-space guard BEFORE any file exists: a full disk must never leave a half-written dump behind.
+  const space = assertDiskSpace(BACKUP_DIR, expectedBytes, { statfs: opts.statfs, floorBytes: opts.floorBytes })
+  if (!space.ok) return fail('4 backup: ' + space.reason, 'free disk space (or use another dedicated backup directory), then retry')
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').replace(/\..+/, '')
   // PROD-3 — the TARGET is in the filename: a production dump must never be mistaken for a
   // staging one in ~/grubano-backups, least of all by whoever is choosing what to restore.
@@ -172,6 +211,7 @@ function fail(step, action) {
   const gzPath = sqlPath + '.gz'
   if (fs.existsSync(gzPath) || fs.existsSync(sqlPath)) return fail('4 backup: target file already exists (never overwritten): ' + gzPath, 'retry in a second')
   const cnfPath = path.join(BACKUP_DIR, `.my-${stamp}.cnf`)
+  claim(cnfPath)
   try {
     writePrivateFile(cnfPath,
       `[client]\nhost=${url.hostname}\nport=${url.port || 3306}\nuser=${decodeURIComponent(url.username)}\npassword="${decodeURIComponent(url.password)}"\n`,
@@ -183,6 +223,7 @@ function fail(step, action) {
     return fail('4 backup: credential file not created privately (' + String(e.message || e).split('\n')[0].slice(0, 120) + ')')
   }
   let sqlFd = null
+  claim(sqlPath)
   try {
     sqlFd = openPrivateFile(sqlPath)
   } catch (e) {
@@ -220,6 +261,7 @@ function fail(step, action) {
   if (missingInsert.length) { cleanup(sqlPath); return fail('5 manifest: non-empty table(s) without INSERT in dump: ' + missingInsert.slice(0, 8).join(',') + (missingInsert.length > 8 ? '…' : ''), 'dump privileges / truncated?') }
   // gzip via zlib + round-trip equality; sha256 of the .gz (what the founder downloads).
   const gz = zlib.gzipSync(Buffer.from(sqlText))
+  claim(gzPath)
   try { writePrivateFile(gzPath, gz) } catch (e) {
     cleanup(sqlPath) // ours
     if (isExists(e)) return fail('5 verify: target file already exists (never overwritten): ' + gzPath, 'retry in a second')
@@ -242,4 +284,8 @@ function fail(step, action) {
     dump: `completed marker OK · ${insertCount} INSERT statements · gzip round-trip OK`,
     manifest,
   })
-})().catch((e) => fail('unexpected: ' + String(e && e.message || e).slice(0, 160)))
+}
+
+module.exports = { main, assertDiskSpace, claim, cleanup, cleanupAll, isExists, DISK_FLOOR_BYTES }
+
+if (require.main === module) main().catch((e) => fail('unexpected: ' + String(e && e.message || e).slice(0, 160)))
