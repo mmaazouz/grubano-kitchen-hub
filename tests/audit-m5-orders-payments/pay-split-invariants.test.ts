@@ -18,7 +18,9 @@ import { NextRequest } from 'next/server'
 
 const { db, stripe, getToken, franchise, ledger } = vi.hoisted(() => ({
   db: {
-    order:      { findUnique: vi.fn(), update: vi.fn() },
+    // R96 (cf26a761) — the route stores the new PI with a compare-and-set `order.updateMany` (WHERE the row is
+    // still the paymentStatus + stripePaymentIntentId this request read), no longer an unconditional update.
+    order:      { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     restaurant: { findUnique: vi.fn() },
   },
   stripe: {
@@ -55,7 +57,12 @@ const order = (o: Partial<OrderRow>): OrderRow => ({
   loyaltyCreditCents: 0, smallOrderFeeCents: 0, tipCents: 0,
   ...o,
 })
-const RESTO = {
+type RestoRow = {
+  stripeAccountId: string; stripeAccountStatus: string
+  commissionRateDineIn: number | null; commissionRatePickup: number | null; commissionRateDelivery: number | null
+  commissionFreeUntil: Date | null
+}
+const RESTO: RestoRow = {
   stripeAccountId: 'acct_now', stripeAccountStatus: 'active',
   commissionRateDineIn: null, commissionRatePickup: null, commissionRateDelivery: null, commissionFreeUntil: null,
 }
@@ -69,6 +76,8 @@ beforeEach(() => {
   getToken.mockResolvedValue({ sub: 'c1' })
   db.restaurant.findUnique.mockResolvedValue(RESTO)
   db.order.update.mockResolvedValue({})
+  // R96 — the row is still the one this request read: the CAS writes exactly one row.
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   franchise.computeFranchiseRoyalty.mockResolvedValue({ royaltyCents: 0, franchisorOperatorId: null, pointOfSaleId: null, rate: 0 })
   ledger.recordCourierTipLedgerEntry.mockResolvedValue({ ok: true })
   stripe.createTicketPayment.mockImplementation(async (o: { amountCents: number; connect?: { destination: string; applicationFeeCents: number } }) => ({
@@ -81,7 +90,7 @@ afterEach(() => { delete process.env.TIPS_ENABLED; delete process.env.COMMISSION
 
 /** Fixed vectors. `total` is what POST /api/orders stored (food + smallFee − credit + tip, EUR float). */
 const VECTORS: Array<{
-  name: string; order: Partial<OrderRow>; resto?: Partial<typeof RESTO>; env?: Record<string, string>
+  name: string; order: Partial<OrderRow>; resto?: Partial<RestoRow>; env?: Record<string, string>
   amount: number; fee: number; net: number; rate: string
 }> = [
   { name: 'pickup 8 % — 33,33 € (round half-up on 266,64)',
@@ -197,11 +206,28 @@ describe('(I4) destination = the account at PAYMENT time', () => {
 
 describe('double-click « Commander » — two first /pay calls share ONE Stripe idempotency key', () => {
   it('both concurrent calls send the identical key (Stripe collapses them into one PaymentIntent)', async () => {
-    db.order.findUnique.mockResolvedValue(order({ subtotal: 25.5, total: 25.5, fulfillmentType: 'pickup' }))
+    // R96 — ONE stateful row: both calls read it before either writes (the double-click race); the R96 CAS
+    // (WHERE paymentStatus + stripePaymentIntentId = what was read) lets exactly one write land, the other
+    // re-reads the row, finds the SAME PaymentIntent Stripe collapsed both creates into, and converges.
+    const row = order({ subtotal: 25.5, total: 25.5, fulfillmentType: 'pickup' })
+    db.order.findUnique.mockImplementation(async () => ({ ...row }))
+    db.order.updateMany.mockImplementation(async ({ where, data }: {
+      where: { id: string; paymentStatus: string; stripePaymentIntentId: string | null }
+      data: Partial<OrderRow>
+    }) => {
+      if (where.id !== row.id || where.paymentStatus !== row.paymentStatus || where.stripePaymentIntentId !== row.stripePaymentIntentId) return { count: 0 }
+      Object.assign(row, data)
+      return { count: 1 }
+    })
     const [a, b] = await Promise.all([pay(), pay()])
     expect(a.status).toBe(201)
     expect(b.status).toBe(201)
     const keys = stripe.createTicketPayment.mock.calls.map((c) => (c[0] as { idempotencyKey: string }).idempotencyKey)
     expect(keys).toEqual(['orderpay-o1-2550-204-first', 'orderpay-o1-2550-204-first'])
+    // R96 — the CAS really raced (one winner, one loser that converged), the row holds the one shared PI,
+    // and the loser never cancelled the PI the row points at.
+    expect(db.order.updateMany).toHaveBeenCalledTimes(2)
+    expect(row).toMatchObject({ stripePaymentIntentId: 'pi_new', paymentStatus: 'pending' })
+    expect(stripe.cancelIntent).not.toHaveBeenCalled()
   })
 })

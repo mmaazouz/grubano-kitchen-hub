@@ -11,31 +11,71 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 //   • the amount guard compares integer cents (Math.round) — a float total like 22,49 € is not
 //     mis-rounded into a false « partial ».
 
+// R126 reconcile — mocks follow the candidate's contract (assertions unchanged):
+//   • R101 (e3fe5e1c) — the confirmation read selects pointsRedeemed + loyaltyCreditCents WITH the row, and the
+//     redeem debit is lib/loyalty-hold.consumeHeldPoints: a CAS flip of the order's 'redeem_hold' row, or — for an
+//     order with NO hold (LEGACY, created before R101, which is exactly this audit fixture) — a guarded
+//     `loyaltyCustomer.updateMany WHERE pointsBalance >= n` + one 'redeem' row, inside a READ COMMITTED transaction;
+//     after a consumption the DB-known refund reconciliation is replayed (refund / ledgerEntry reads).
+//   • R102 (a8c7dda2) — paymentStatus='paid' is a compare-and-set `order.updateMany WHERE status <> 'expired'`, and a
+//     consumption closes any open uncovered-discount record (stripePaymentException.updateMany).
 const { db, stripe, alerts, state } = vi.hoisted(() => {
-  const state = { paymentStatus: 'pending', status: 'awaiting_payment', total: 25, redeemRows: 0, decrements: [] as number[], reveals: 0, paidWrites: 0 }
+  const state = {
+    paymentStatus: 'pending', status: 'awaiting_payment', total: 25, redeemRows: 0, decrements: [] as number[], reveals: 0, paidWrites: 0,
+    /** live 'redeem_hold' rows (R101 reservation made at order creation); 0 = LEGACY order, as in the audit fixture */
+    holds: 0,
+    /** hold → redeem flips (the consumption of a reserved order) */
+    holdFlips: 0,
+    balance: 100,
+  }
+  type OrderRead = Record<string, unknown> | null
   const db = {
     order: {
-      findUnique: vi.fn(async ({ select }: { select: Record<string, boolean> }) =>
-        select.pointsRedeemed
-          ? { pointsRedeemed: 40, consumerId: 'c1' }
-          : { id: 'o1', status: state.status, total: state.total, paymentStatus: state.paymentStatus, stripePaymentIntentId: 'pi_1' }),
+      // select.id ⇒ the row read (confirmation, refund-set build); otherwise lib/loyalty-hold's own legacy read.
+      findUnique: vi.fn(async ({ select }: { select: Record<string, boolean> }): Promise<OrderRead> =>
+        select.id
+          ? { id: 'o1', status: state.status, total: state.total, paymentStatus: state.paymentStatus, stripePaymentIntentId: 'pi_1', pointsRedeemed: 40, loyaltyCreditCents: 200 }
+          : { pointsRedeemed: 40, consumerId: 'c1' }),
       update: vi.fn(async ({ data }: { data: { paymentStatus?: string } }) => { if (data.paymentStatus === 'paid') { state.paymentStatus = 'paid'; state.paidWrites++ } return {} }),
-      updateMany: vi.fn(async ({ where }: { where: { status?: string } }) => {
+      updateMany: vi.fn(async ({ where, data }: { where: { status?: string | { not?: string } }; data: { status?: string; paymentStatus?: string } }) => {
+        if (data.paymentStatus === 'paid') { // R102 — the confirmation CAS on « not expired »
+          if (typeof where.status === 'object' && where.status.not === 'expired' && state.status !== 'expired') { state.paymentStatus = 'paid'; state.paidWrites++; return { count: 1 } }
+          return { count: 0 }
+        }
         if (where.status === 'awaiting_payment' && state.status === 'awaiting_payment') { state.status = 'received'; state.reveals++; return { count: 1 } }
         return { count: 0 }
       }),
     },
     loyaltyTransaction: {
+      // R101 — the hold row moves by CAS on its type: redeem_hold → redeem (consume) | redeem_hold_released (release).
+      updateMany: vi.fn(async ({ where, data }: { where: { type: string }; data: { type: string } }) => {
+        if (where.type !== 'redeem_hold' || state.holds === 0) return { count: 0 }
+        state.holds--
+        if (data.type === 'redeem') { state.redeemRows++; state.holdFlips++ }
+        return { count: 1 }
+      }),
       findFirst: vi.fn(async ({ where }: { where: { type: string } }) => (where.type === 'redeem' && state.redeemRows > 0 ? { id: 'rd' } : null)),
-      create:    vi.fn(async () => { state.redeemRows++; return {} }),
+      create:    vi.fn(async ({ data }: { data: { type: string } }) => { if (data.type === 'redeem') state.redeemRows++; return {} }),
     },
     loyaltyCustomer: {
       findUnique: vi.fn(async () => ({ id: 'lc1' })),
+      // pre-R101 debit API — no longer on the path; kept so « no loyalty write » keeps checking it too.
       update: vi.fn(async ({ data }: { data: { pointsBalance: { decrement: number } } }) => { state.decrements.push(data.pointsBalance.decrement); return {} }),
+      // R101 — guarded decrement (WHERE pointsBalance >= n) of the legacy / released re-consume; increment = release.
+      updateMany: vi.fn(async ({ where, data }: { where: { pointsBalance?: { gte: number } }; data: { pointsBalance: { decrement?: number; increment?: number } } }) => {
+        const dec = data.pointsBalance.decrement
+        if (dec === undefined) { state.balance += data.pointsBalance.increment ?? 0; return { count: 1 } }
+        if (where.pointsBalance && state.balance < where.pointsBalance.gte) return { count: 0 }
+        state.balance -= dec; state.decrements.push(dec); return { count: 1 }
+      }),
     },
     operator:    { findUnique: vi.fn(async () => ({ email: 'c1@example.test' })) },
     reservation: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
-    ledgerEntry: { create: vi.fn(async () => ({ id: 'le' })) },
+    // R101 — replayLoyaltyProrata after a consumption reads the order's known refunds (none here).
+    ledgerEntry: { create: vi.fn(async () => ({ id: 'le' })), findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null) },
+    refund:      { findMany: vi.fn(async () => []) },
+    // R102 — resolveLoyaltyUncovered closes an open uncovered-discount record (none here).
+    stripePaymentException: { updateMany: vi.fn(async () => ({ count: 0 })) },
     $transaction: vi.fn(async (arg: unknown) => (typeof arg === 'function' ? (arg as (tx: typeof db) => Promise<unknown>)(db) : Promise.all(arg as Promise<unknown>[]))),
   }
   return {
@@ -60,6 +100,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   state.paymentStatus = 'pending'; state.status = 'awaiting_payment'; state.total = 25
   state.redeemRows = 0; state.decrements = []; state.reveals = 0; state.paidWrites = 0
+  state.holds = 0; state.holdFlips = 0; state.balance = 100
   process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test'
   stripe.getStripe.mockReturnValue({ webhooks: { constructEvent: stripe.constructEvent } })
   stripe.retrieveChargeFacts.mockResolvedValue({ chargeId: 'ch_1', stripeFeeCents: 60, transferId: 'tr_1' })
@@ -74,6 +115,8 @@ describe('at-cent guard', () => {
     expect(state.reveals).toBe(0)
     expect(state.decrements).toEqual([])
     expect(db.ledgerEntry.create).toHaveBeenCalledTimes(1)
+    // R101 — nor any consumption row (the debit is now a 'redeem' row, by flip or by guarded re-consume).
+    expect(state.redeemRows).toBe(0)
   })
 
   it('float total 22,49 € vs 2249 c → confirmed (no false partial from 22.49 × 100 = 2248.999…)', async () => {
@@ -99,6 +142,10 @@ describe('unknown order', () => {
     expect(db.order.update).not.toHaveBeenCalled()
     expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.loyaltyCustomer.update).not.toHaveBeenCalled()
+    // R101 — the loyalty write API of the candidate (guarded decrement, hold flip, redeem row).
+    expect(db.loyaltyCustomer.updateMany).not.toHaveBeenCalled()
+    expect(db.loyaltyTransaction.updateMany).not.toHaveBeenCalled()
+    expect(db.loyaltyTransaction.create).not.toHaveBeenCalled()
   })
 })
 
@@ -116,5 +163,25 @@ describe('sequential replay (Stripe at-least-once, deliveries one after the othe
     expect(state.reveals).toBe(1)
     expect(state.decrements).toEqual([40])
     expect(state.redeemRows).toBe(1)
+  })
+
+  // R126 reconcile — ADDITIVE: the same guarantee on the path every post-R101 order takes. The 40 points were
+  // reserved (guarded decrement) at creation; the webhook consumes the hold ONCE and never decrements again.
+  it('[R101 hold] an order created with a reservation: the first delivery consumes the hold once, no second decrement; the replay is a pure no-op', async () => {
+    state.holds = 1
+    const first = await fire()
+    expect(await first.json()).toMatchObject({ order: 'paid' })
+    expect(state.paidWrites).toBe(1); expect(state.reveals).toBe(1)
+    expect(state.holdFlips).toBe(1); expect(state.redeemRows).toBe(1); expect(state.decrements).toEqual([])
+
+    const replay = await fire()
+    const body = await replay.json()
+    expect(body).toMatchObject({ noop: true })
+    expect(body.healed).toBeUndefined()
+    expect(state.paidWrites).toBe(1)
+    expect(state.reveals).toBe(1)
+    expect(state.holdFlips).toBe(1)
+    expect(state.redeemRows).toBe(1)
+    expect(state.decrements).toEqual([])
   })
 })

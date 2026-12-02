@@ -35,6 +35,9 @@ const { db, tokenMock } = vi.hoisted(() => ({
     loyaltyCustomer:  { findUnique: vi.fn() },
     promoRedemption:  { create: vi.fn() },
     promotion:        { findMany: vi.fn() },
+    // R98 (d272e581) — POST /api/orders re-reads the caller by its stable id (token.sub) BEFORE the body
+    // is parsed (lib/session-account.resolveAccountById); without this row the route fails closed (503).
+    operator:         { findUnique: vi.fn() },
   },
   tokenMock: vi.fn(),
 }))
@@ -74,6 +77,9 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   delete process.env.DELIVERY_FULFILLMENT_ENABLED
   tokenMock.mockResolvedValue({ sub: 'op-A', email: 'qa-alpha@example.test' })
+  // R98 — the account behind token.sub: an ACTIVE consumer whose current DB e-mail is the token's one.
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+    ({ id: where.id, email: 'qa-alpha@example.test', role: 'consumer', status: 'active', operatorRoles: [] }))
   db.restaurant.findFirst.mockResolvedValue({ ...RESTO })
   db.menuItem.findMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
     where.id.in.filter((id) => id === 'i1').map((id) => ({ id, name: 'Plat fictif', price: 12 })))

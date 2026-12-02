@@ -25,6 +25,9 @@ const { db } = vi.hoisted(() => ({
     loyaltyCustomer: { findUnique: vi.fn() },
     promoRedemption: { create: vi.fn() },
     promotion:       { findMany: vi.fn() },
+    // R98 (d272e581) — POST /api/orders re-reads the caller by its stable id (token.sub) BEFORE the body
+    // is parsed (lib/session-account.resolveAccountById); without this row the route fails closed (503).
+    operator:        { findUnique: vi.fn() },
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -61,6 +64,9 @@ const line = (itemId: string, qty: number, price = 1) => ({ itemId, name: 'x', q
 beforeEach(() => {
   vi.clearAllMocks()
   tokenMock.mockResolvedValue({ sub: 'consumer-1', email: 'consumer-1@example.test' })
+  // R98 — the account behind token.sub: an ACTIVE consumer whose current DB e-mail is the token's one.
+  db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+    ({ id: where.id, email: 'consumer-1@example.test', role: 'consumer', status: 'active', operatorRoles: [] }))
   db.restaurant.findFirst.mockResolvedValue({ ...RESTO })
   db.menuItem.findMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
     where.id.in.map((id) => MENU[id]).filter(Boolean))

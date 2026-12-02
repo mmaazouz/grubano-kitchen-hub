@@ -47,7 +47,8 @@ const { db, stripe, intents } = vi.hoisted(() => {
   return {
     intents,
     db: {
-      order:              { findUnique: vi.fn(), update: vi.fn() },
+      // R96 (cf26a761) — POST /pay stores the new PI by compare-and-set (`order.updateMany`), not `order.update`.
+      order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
       promotion:          { findUnique: vi.fn(async () => null) },
       restaurant:         { findUnique: vi.fn() },
       refund:             { findMany: vi.fn(async () => []) },
@@ -226,6 +227,13 @@ beforeEach(() => {
   }
   db.order.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => (ORDERS[where.id] ? { ...ORDERS[where.id] } : null))
   db.order.update.mockImplementation(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => Object.assign(ORDERS[where.id], data))
+  // R96 — the CAS: writes only when every scalar of the WHERE still matches the stored row.
+  db.order.updateMany.mockImplementation(async ({ where, data }: { where: Record<string, unknown> & { id: string }; data: Record<string, unknown> }) => {
+    const row = ORDERS[where.id]
+    if (!row || Object.entries(where).some(([k, v]) => row[k] !== v)) return { count: 0 }
+    Object.assign(row, data)
+    return { count: 1 }
+  })
   db.restaurant.findUnique.mockResolvedValue({ stripeAccountId: 'acct_r1', stripeAccountStatus: 'active', commissionRateDineIn: null, commissionRatePickup: null, commissionRateDelivery: null, commissionFreeUntil: null })
   claimsAnswer = () => ({ status: 200, body: { enabled: false } })
   w.session = { status: 'loading', userId: undefined }

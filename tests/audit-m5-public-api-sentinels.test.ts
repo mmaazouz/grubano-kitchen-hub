@@ -69,7 +69,8 @@ const S = {
   creatorStripe: 'acct_SENTINEL_CREATOR',
 } as const
 const SENTINELS: string[] = [
-  ...Object.values(S).filter((v): v is string => typeof v === 'string'),
+  // Widened before the guard: on the `as const` literal union a `v is string` predicate is not assignable (TS2677).
+  ...(Object.values(S) as ReadonlyArray<string | number>).filter((v): v is string => typeof v === 'string'),
   String(S.lat), String(S.lng),
 ]
 
