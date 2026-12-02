@@ -180,3 +180,34 @@ apparaît donc « disabled » (vert + warning) tant que le flag est off. Il est 
 **Production refusée aussi au niveau step** : les jobs ne transmettent PAS `CRON_ALLOW_PRODUCTION` à la
 re-vérification par step (`cron-http-call.js`, scripts) ; même si le job `guard` acceptait l'attestation, aucun
 step n'appellerait la production (fail-safe délibéré : des crons production exigeraient un changement de code explicite).
+
+## 6. Ordonnanceur cPanel (option A, 2026-12-02)
+
+**Décision fondateur 2026-12-02 (option A)** : le `schedule` GitHub Actions est inutilisable pour ce dépôt (nov. 2026 : 5 % des ticks `*/20` exécutés, quotidien en retard de 7 à 18 h). **Les crons cPanel o2switch deviennent le SEUL ordonnanceur.** `.github/workflows/cron.yml` n'a plus de `schedule:` : il reste un **secours manuel** (`workflow_dispatch`, groupes all/daily/monthly/sweep).
+
+Les 3 lignes cPanel existantes (§2 : `ledger-check-probe` 07:00, `monthly-invoices` le 1er 08:00, `creator-earnings-mature` 06:30) **ne changent pas**.
+
+Les tâches HTTP qui ne tournaient que sur GitHub sont lancées par `scripts/cron/cpanel-run.js <tâche>` (livré par le deploy avec `scripts/cron/*.js`). Il lit `<app>/.env.local` (même lecteur que `server.js` : CRLF, guillemets, variable déjà posée gagne) dans un objet privé, prend `CRON_TARGET_BASE_URL` sinon `NEXTAUTH_URL`, la passe au garde existant `cron-target-guard.js` (staging https sans chemin ; **production refusée**, `CRON_ALLOW_PRODUCTION` jamais lu), puis exécute le même appel et le même contrat de sortie que le step du workflow (0 = ok, disabled/blocked = 0 + `::warning`, sinon 1). Verrou par tâche `tmp/cron-locks/<tâche>.lock` (périmé après 15 min ; un second lancement concurrent sort en 0 avec « skipped: previous run still active »). Chaque ligne de sortie est préfixée `<ISO UTC> <tâche>` ; jamais de jeton, d'en-tête, de corps ni d'environnement.
+
+### Crontab proposé (horloge serveur UTC+1, minutes décalées pour éviter les pics)
+
+```cron
+# Sweeps (toutes les 20 min, décalés l'un de l'autre et des :00/:20/:40)
+7,27,47 * * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js positions-sweep >> /home/deyi0010/logs/cron-positions-sweep.log 2>&1
+9,29,49 * * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js orders-confirm-sweep >> /home/deyi0010/logs/cron-orders-confirm-sweep.log 2>&1
+# Quotidiens HTTP (à partir de 04:20 heure serveur, espacés de 10 min)
+20 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js creator-payouts >> /home/deyi0010/logs/cron-creator-payouts.log 2>&1
+30 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js onboarding-nudges >> /home/deyi0010/logs/cron-onboarding-nudges.log 2>&1
+40 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js reconcile-ghost-orders >> /home/deyi0010/logs/cron-reconcile-ghost-orders.log 2>&1
+50 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js claims-stale-alerts >> /home/deyi0010/logs/cron-claims-stale-alerts.log 2>&1
+0 5 * * *   cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js claims-reconcile-refunds >> /home/deyi0010/logs/cron-claims-reconcile-refunds.log 2>&1
+# Mensuel (le 1er, après monthly-invoices 08:00)
+20 8 1 * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js franchise-settlements >> /home/deyi0010/logs/cron-franchise-settlements.log 2>&1
+```
+
+Notes :
+- Créer les fichiers de log **en 0600 avant** la première exécution (`umask 077; touch ~/logs/cron-<tâche>.log`) : `>>` les créerait sinon avec le umask par défaut.
+- `.env.local` doit rester en 0600 (le lanceur avertit sur POSIX si le mode est plus large, sans échouer).
+- Les secrets requis dans `.env.local` : `CRON_SECRET` (positions-sweep, Bearer), `INTERNAL_CRON_TOKEN` (les autres, `X-Internal-Token`), `NEXTAUTH_URL` ou `CRON_TARGET_BASE_URL` (staging).
+- Le tableau des tâches vit **uniquement** dans `cpanel-run.js` ; `tests/r118-cpanel-run.test.ts` le compare au `cron.yml` (méthode, chemin, auth, spec) pour qu'ils ne dérivent pas.
+- **RIEN ne doit être ajouté au crontab cPanel sans une autorisation fondateur séparée** : ce bloc est une proposition, il n'a pas été installé. Ne pas activer en même temps un `schedule` GitHub (doublon).
