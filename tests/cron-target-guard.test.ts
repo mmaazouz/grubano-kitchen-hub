@@ -188,7 +188,7 @@ describe('B2 — the cron target guard REFUSES; it does not watch', () => {
 
 describe('B2 — the workflow cannot reach production either', () => {
   const wf = yaml.load(read('.github/workflows/cron.yml')) as {
-    on: { schedule: Array<{ cron: string }> }
+    on: Record<string, unknown>
     jobs: Record<string, { needs?: string | string[]; outputs?: Record<string, string>; steps?: Array<Record<string, unknown>> }>
   }
 
@@ -225,8 +225,9 @@ describe('B2 — the workflow cannot reach production either', () => {
     }
   })
 
-  it('the three schedules are unchanged — this lot added no cadence', () => {
-    expect((wf.on.schedule ?? []).map((s) => s.cron)).toEqual(['*/20 * * * *', '20 3 * * *', '0 7 1 * *'])
+  it('R118 — GitHub no longer schedules anything (cPanel is the scheduler): no `schedule` trigger, manual dispatch only', () => {
+    expect(wf.on.schedule).toBeUndefined()
+    expect(Object.keys(wf.on)).toEqual(['workflow_dispatch'])
   })
 })
 

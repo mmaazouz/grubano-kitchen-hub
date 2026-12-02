@@ -51,7 +51,7 @@ const CRON_CONFIG_40DA45E: Record<string, string> = {
      first and the full suite caught the other one — the T-108 shape, paid again: a control in two places is a
      control that gets half-updated. Whoever moves one must move the other. */
   /* R107 — cron.yml: false successes fixed, job-level concurrency (founder decision 2026-12-01). Every curl / `|| echo` replaced by scripts/cron/cron-http-call.js + cron-step.js (exit 0/1/3/4), workflow-level concurrency replaced by per-job groups. Schedules unchanged, no secret added, guard job unchanged, no claims/auto-approve call (founder rules 2026-12-01: exact 404, no 403 tolerance). */
-  '.github/workflows/cron.yml':                 'ab853a474a4e410431479c0e9d9cc6feee4bc3bc392a85f75d6f3b740f9c3cca',
+  '.github/workflows/cron.yml':                 '153ee9c241749908795f4d6a5d2c6976cc42f3a0b2db1beac8c3a0afb1e87036',
   /* PROD-2 (2026-09-29) — deploy-production.yml MOVED, deliberately and on the founder's GO-TO-PRODUCTION decision. Production had never run and was NOT the proven staging pipeline: it lacked the three FTP exclusions that each fix a measured sync-aborting failure, it WROTE an .htaccess it did not exclude, its only blocking gate was a curl of an auth-gated page that returns 200 from any build, and it had no SSH-independent restart. Ported from deploy-staging.yml, plus one gate staging does not have (the database must be reachable through the DEPLOYED Prisma client). deploy-staging.yml is UNCHANGED in this lot — its hash above is the same. What this pin protects is intact: nothing new RUNS against staging, and no schedule, job, workflow or secret was added. */
   '.github/workflows/deploy-production.yml':    'c37f9c7b6b164e1bb84405871e591ce2192841400111a30078c152a9a4356870',
   // D′ L5 — moved from 03912758…7813 (40da45e): the staging workflow now also copies lib/claims-payable-core.js into
@@ -70,6 +70,8 @@ const CRON_CONFIG_40DA45E: Record<string, string> = {
   '.github/workflows/refund-rehearsal.yml':     '5d825384520defb44f6977324e92a2555b667204f1e4db35da9724ca1ca235a4',
   '.github/workflows/tests.yml':                '593120f3009bca35eac5be8556710036d2aec9644e88538333b5a44e0be26287',
   /* R107 — three NEW library/entry files of scripts/cron (founder decision 2026-12-01): cron-outcome.js (classification + exit codes), cron-http-call.js (the one HTTP caller of cron.yml, re-validates BASE with the guard), cron-step.js (maps exit 0/3/4 to green, anything else to red). cron-target-guard.js is UNCHANGED (founder rules 2026-12-01: exact 404, no 403 tolerance — cron-outcome/http-call/step + creator-earnings-mature + monthly-invoices re-pinned). */
+  /* R118 — cpanel-run.js (founder decision 2026-12-02, option A: cPanel is the scheduler; cron.yml loses its `schedule` block and re-pinned). New library/entry file, reuses cron-http-call/cron-step/cron-target-guard UNCHANGED. */
+  'scripts/cron/cpanel-run.js':                  '9a09b437ed53c175f366ad393a6ec3c920ad2497b3df41832e5ac712e9ddecaa',
   'scripts/cron/cron-http-call.js':             '35afe40b3c42d93b7197aa3cc8a0fd2d7faa02e1e67b1c34bbf6e3a8f47e89b9',
   'scripts/cron/cron-outcome.js':               '0725e07e9dac554ee7c1852eb3df1a61c4c77543667e2348c43b2fac4d603112',
   'scripts/cron/cron-step.js':                  '5648fb1878c09335c2e5afdb9bbe8ce05b71fbc21fd9ee876085900df6412659',

@@ -310,7 +310,7 @@ describe('R107 — cron.yml structure: no swallowed failure, job-level concurren
   const raw = read('.github/workflows/cron.yml')
   type Step = { name?: string; if?: string; run?: string; uses?: string }
   type Job = { needs?: string; steps?: Step[]; concurrency?: { group: string; 'cancel-in-progress': boolean }; 'timeout-minutes'?: number }
-  const wf = yaml.load(raw) as { concurrency?: unknown; on: { schedule: Array<{ cron: string }> }; jobs: Record<string, Job> }
+  const wf = yaml.load(raw) as { concurrency?: unknown; on: Record<string, unknown>; jobs: Record<string, Job> }
   const code = raw.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
 
   it('no `|| echo` and no raw curl in any executable line', () => {
@@ -376,8 +376,8 @@ describe('R107 — cron.yml structure: no swallowed failure, job-level concurren
     for (const n of ['sweep-positions', 'sweep-order-emails', 'daily', 'monthly']) expect(JSON.stringify(wf.jobs[n]), n).not.toContain('CRON_ALLOW_PRODUCTION')
   })
 
-  it('kept: three schedules, guard job, claims/auto-approve absent, key route strings present', () => {
-    expect(wf.on.schedule.map((s) => s.cron)).toEqual(['*/20 * * * *', '20 3 * * *', '0 7 1 * *'])
+  it('kept (R118: NO schedule trigger, cPanel schedules): guard job, claims/auto-approve absent, key route strings present', () => {
+    expect(wf.on.schedule).toBeUndefined()
     expect(raw).not.toMatch(/claims\/auto-approve["\s]/)
     for (const s of ['orders/confirm-sweep', 'X-Internal-Token', 'claims/stale-alerts', 'claims/reconcile-refunds']) expect(raw).toContain(s)
     for (const [n, j] of Object.entries(wf.jobs)) if (n !== 'guard') expect(j.needs, n).toBe('guard')

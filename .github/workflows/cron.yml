@@ -28,9 +28,13 @@ name: Grubano — Cron scheduler (staging)
 # the guard job accepted the attestation, no step would call production. Production crons would
 # need an explicit code change.
 #
-# NB: GitHub only fires `schedule` from the DEFAULT branch — this file becomes active when
-# merged to main (go-live). Until then, run on demand via "Run workflow" (workflow_dispatch).
-#
+# R118 — SCHEDULER = cPANEL (founder decision 2026-12-02, option A). GitHub Actions `schedule` proved
+# unreliable for this repo (Nov 2026: 5% of the */20 ticks executed, daily runs 7-18 h late), so this
+# workflow has NO `schedule:` trigger any more: it is a MANUAL fallback (workflow_dispatch, groups
+# all/daily/monthly/sweep). The periodic runs are launched by the cPanel crontab through
+# scripts/cron/cpanel-run.js (same calls, same guard, same exit-code contract) — see docs/ops/crons.md.
+# The task table of cpanel-run.js is asserted equal to the steps of this file by tests/r118-cpanel-run.test.ts.
+
 # Required repo config: variable CRON_TARGET_BASE_URL ; secrets INTERNAL_CRON_TOKEN,
 # CRON_SECRET, ALERT_EMAIL, SMTP_HOST, SMTP_USER, SMTP_PASS.
 
@@ -42,13 +46,6 @@ on:
         type: choice
         default: all
         options: [all, daily, monthly, sweep]
-  schedule:
-    # P0-07 — the hourly `frequent` group (email agent) was REMOVED by founder
-    # decision: it is an automation with an external effect (LLM-written emails
-    # sent to real customers/creators/restaurateurs) and no human validation.
-    - cron: '*/20 * * * *' # sweep     — every 20 min (geoloc position retention — no-op when flag OFF)
-    - cron: '20 3 * * *'   # daily     — 03:20 UTC batch
-    - cron: '0 7 1 * *'    # monthly   — 1st, 07:00 UTC
 
 # R107 — NO workflow-level concurrency (each sweep job has its OWN group, so a pending run of one
 # can never replace the pending run of the other). With GitHub semantics a newer PENDING run REPLACES an
