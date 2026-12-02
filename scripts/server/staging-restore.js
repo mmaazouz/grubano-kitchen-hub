@@ -41,6 +41,13 @@
 
    Credentials: a transient 0600 --defaults-extra-file (private-file.js) — never on a command line, never printed.
    Overrides for LOCAL rehearsal only: MYSQL_BIN (client binary), GRUBANO_RESTORE_TMPDIR (parent of the temp dir).
+
+   R120/R121 — (a) DISK-SPACE GUARD: refuses to start (dry-run included: it is the precondition of the apply) when the free space
+   of the temp-dir parent (fs.statfsSync) is below max(2 x expected, 256 MiB), expected = size of the .gz x 12 (decompression
+   estimate). Fail-closed when the space cannot be measured. runRestore() takes { statfs, floorBytes } as FUNCTION PARAMETERS for
+   tests only (never env). (b) SAFE CLEANUP: the only files this script creates live in ITS OWN mkdtemp directory (client.cnf,
+   restore.sql); the failure path removes exactly those two files and the (non-recursive) rmdir — nothing pre-existing is ever
+   touched. (c) --source-db <name> (optional): the dump header "Database:" must equal that name, else REFUSED.
    Exit codes: 0 = ok (dry-run included), 1 = error / refusal.
    ═══════════════════════════════════════════════════════════════════════════════ */
 
@@ -61,6 +68,22 @@ const MARKER_TABLE = '_restore_invalid_do_not_use'
 const TRAILER_RE = new RegExp('-- Dump\\s+' + 'completed')
 const BACKUP_NAME_RE = /^staging-[a-z0-9-]+-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.sql\.gz$/i
 const DB_NAME_RE = /^[A-Za-z0-9_$]+$/
+const RESTORE_EXPANSION_RATIO = 12
+
+/* R121 — DISK-SPACE GUARD (byte-identical with staging-backup.js; tests/r120-* pins the two sources equal).
+   Refuses when the free bytes of `dir` are below max(2 x expectedBytes, floorBytes). Fail-closed: when the free space cannot be
+   measured the run is refused. `statfs` / `floorBytes` are function parameters for tests only. */
+const DISK_FLOOR_BYTES = 256 * 1024 * 1024
+function assertDiskSpace(dir, expectedBytes, { statfs = fs.statfsSync, floorBytes = DISK_FLOOR_BYTES } = {}) {
+  if (typeof statfs !== 'function') return { ok: false, reason: 'cannot measure free disk space (fs.statfsSync needs Node >= 18.15)' }
+  let free
+  try { const st = statfs(dir); free = Number(st.bavail) * Number(st.bsize) } catch (e) { return { ok: false, reason: 'cannot measure free disk space (' + String((e && e.code) || e).slice(0, 40) + ')' } }
+  if (!Number.isFinite(free)) return { ok: false, reason: 'cannot measure free disk space (unreadable statfs)' }
+  const exp = Math.max(0, Number(expectedBytes) || 0)
+  const need = Math.max(2 * exp, floorBytes)
+  if (free < need) return { ok: false, reason: 'not enough free disk space in ' + dir + ': ' + free + ' bytes free < ' + need + ' required (max(2 x ' + exp + ', floor ' + floorBytes + '))', free, need }
+  return { ok: true, free, need }
+}
 
 function maskDsn(dsn) { try { const u = new URL(dsn); return `${u.protocol}//***:***@${u.host}${u.pathname}` } catch { return '(unparseable, masked)' } }
 
@@ -150,7 +173,7 @@ function scanBackup(file, { sinkFd = null } = {}) {
 }
 
 /* ── verification BEFORE any import: returns a refusal reason or null ─────────────────────────────── */
-function verifyScan(scan, { manifest, targetDb, file }) {
+function verifyScan(scan, { manifest, targetDb, file, expectSourceDb = null }) {
   if (scan.readErr) return `backup unreadable: ${file}`
   if (scan.sha !== manifest.sha256) return `backup sha256 mismatch (file ${scan.sha.slice(0, 12)}… ≠ manifest ${manifest.sha256.slice(0, 12)}…)`
   if (scan.gzipErr) return 'backup is not a valid (complete) gzip stream'
@@ -159,6 +182,7 @@ function verifyScan(scan, { manifest, targetDb, file }) {
   const head = /^-- Host: (.*?)\s+Database: (.*)$/m.exec(scan.head)
   if (!head) return 'backup has no "-- Host: … Database: …" header — cannot tell which database it belongs to'
   const srcDb = head[2].trim()
+  if (expectSourceDb && srcDb !== expectSourceDb) return `backup header database "${srcDb}" is not the expected source database "${expectSourceDb}" (--source-db)`
   if (srcDb.toLowerCase() === String(targetDb).toLowerCase()) return `backup header database "${srcDb}" is the target itself — refusing to restore a database onto its own name`
   if (srcDb === 'deyi0010_grubano' || (/grubano$/.test(srcDb) && !/_staging$/.test(srcDb))) return `backup header database "${srcDb}" looks like PRODUCTION — this operator restores staging dumps only`
   if (scan.foreignUse) return `backup contains USE \`${scan.foreignUse}\` — it would write outside the target database`
@@ -236,7 +260,7 @@ function makeCliRunner({ url, workDir, bin, redact }) {
 function rmQuiet(p) { try { fs.unlinkSync(p) } catch { /* ignore */ } }
 
 /* ── main flow (injectable: argv, env, runner, out) → exit code ──────────────────────────────────── */
-async function runRestore({ argv = [], env = process.env, runner = null, out = (l) => console.log(l) } = {}) {
+async function runRestore({ argv = [], env = process.env, runner = null, out = (l) => console.log(l), statfs, floorBytes } = {}) {
   const lines = []
   const say = (l) => { lines.push(l); out(l) }
   let password = ''
@@ -251,14 +275,15 @@ async function runRestore({ argv = [], env = process.env, runner = null, out = (
   const refuse = (step, action) => { finishBlock('REFUSED', ['FAILED STEP: ' + step, 'DATABASE CHANGED: NO', 'ACTION: ' + (action || 'fix the input and retry')]); return EXIT.FAIL }
 
   // ── 1. arguments
-  let backupFile = null, manifestFile = null, shaArg = null, apply = false
+  let backupFile = null, manifestFile = null, shaArg = null, apply = false, sourceDb = null
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--apply') apply = true
     else if (a === '--backup') backupFile = argv[++i]
     else if (a === '--manifest') manifestFile = argv[++i]
     else if (a === '--sha256') shaArg = argv[++i]
-    else return refuse('1 args: unknown argument ' + String(a).slice(0, 40), 'usage: --backup <file.sql.gz> (--manifest <file> | --sha256 <hex>) [--apply]')
+    else if (a === '--source-db') sourceDb = argv[++i]
+    else return refuse('1 args: unknown argument ' + String(a).slice(0, 40), 'usage: --backup <file.sql.gz> (--manifest <file> | --sha256 <hex>) [--source-db <name>] [--apply]')
   }
   if (!backupFile) return refuse('1 args: --backup is required')
   if (!manifestFile && !shaArg) return refuse('1 args: --manifest or --sha256 is required (the backup must be checked against what staging-backup.js printed)')
@@ -301,6 +326,12 @@ async function runRestore({ argv = [], env = process.env, runner = null, out = (
   try {
     // ── 4. verification BEFORE decompress-to-disk / import (scan streams; in apply mode it also stages the .sql privately)
     if (!fs.existsSync(backupFile)) return refuse('4 verify: backup file not found')
+    // R121 — disk-space guard BEFORE the private work directory exists: nothing is created when the disk is too tight.
+    const tmpParent = env.GRUBANO_RESTORE_TMPDIR || os.tmpdir()
+    let gzBytes = 0
+    try { gzBytes = fs.statSync(backupFile).size } catch { gzBytes = 0 }
+    const space = assertDiskSpace(tmpParent, gzBytes * RESTORE_EXPANSION_RATIO, { statfs, floorBytes })
+    if (!space.ok) return refuse('4 disk: ' + space.reason, 'free disk space (or point GRUBANO_RESTORE_TMPDIR at a bigger volume), then retry')
     if (apply) {
       if (env.RESTORE_CONFIRM_DB !== dbName) return refuse('4 confirm: --apply needs RESTORE_CONFIRM_DB set to the exact target database name', 'set RESTORE_CONFIRM_DB=' + dbName)
     }
@@ -310,7 +341,7 @@ async function runRestore({ argv = [], env = process.env, runner = null, out = (
     const scan = await scanBackup(backupFile, { sinkFd: sqlFd })
     if (sqlFd !== null) { try { fs.closeSync(sqlFd) } catch { /* ignore */ } sqlFd = null }
     if (scan.sinkErr) return refuse('4 verify: temp file write failed (' + scan.sinkErr + ')')
-    const vp = verifyScan(scan, { manifest, targetDb: dbName, file: backupFile })
+    const vp = verifyScan(scan, { manifest, targetDb: dbName, file: backupFile, expectSourceDb: sourceDb })
     if (vp) return refuse('4 verify: ' + vp, 'the backup is NOT restorable — take a new one')
     const dumpTables = [...scan.creates].filter((t) => t !== '_prisma_migrations')
 
@@ -372,7 +403,7 @@ async function runRestore({ argv = [], env = process.env, runner = null, out = (
   }
 }
 
-module.exports = { runRestore, targetProblem, parseManifest, scanBackup, verifyScan, compareRestored, TRAILER_RE, BACKUP_NAME_RE, MARKER_TABLE, EXIT }
+module.exports = { runRestore, assertDiskSpace, RESTORE_EXPANSION_RATIO, DISK_FLOOR_BYTES, targetProblem, parseManifest, scanBackup, verifyScan, compareRestored, TRAILER_RE, BACKUP_NAME_RE, MARKER_TABLE, EXIT }
 
 if (require.main === module) {
   runRestore({ argv: process.argv.slice(2) }).then((code) => process.exit(code), (e) => { console.log('GRUBANO STAGING RESTORE\nRESULT: REFUSED\nFAILED STEP: unexpected: ' + String(e && e.message || e).slice(0, 120)); process.exit(1) })
