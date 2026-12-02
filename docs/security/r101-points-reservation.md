@@ -72,6 +72,14 @@ COMMIT;
   **NON PROUVÉ** sur une base réelle. Réservations orphelines (commande supprimée) : non couvertes par ce SQL
   (JOIN) — à traiter par le balayage avant rollback.
 
+### 5-bis. Opérateur gardé (R117-B)
+Le SQL ci-dessus est exécutable par `scripts/server/r101-staging-rollback.js` (CommonJS, dry-run par défaut, mêmes gardes
+que `r99-staging-migrate.js`) : refus production, base `*_staging` nommée par `R101_ROLLBACK_CONFIRM_DB`, `--apply` exige
+`R101_APP_STOPPED=yes` et une sauvegarde `staging-backup.js` vérifiée (`R101_BACKUP_FILE` + `R101_BACKUP_SHA256`), une seule
+transaction READ COMMITTED verrouillant d'abord les réservations (deux exécutions concurrentes ne restituent jamais deux fois),
+puis contrôle `COUNT(type='redeem_hold') = 0` (sinon exit 1 : réservations orphelines non couvertes par le SQL).
+Ordre : maintenance + webhook TEST coupé -> sauvegarde -> dry-run -> `--apply` -> ancien code. Preuve : `tests/r117-r101-rollback-operator.test.ts`.
+
 ## 6. Limites
 - Le balayage est **global** : l'affichage de `/orders` d'un restaurant peut expirer les commandes non payées
   > 24 h d'autres restaurants et restituer leurs points (aucune donnée renvoyée, jamais une commande réglée).
