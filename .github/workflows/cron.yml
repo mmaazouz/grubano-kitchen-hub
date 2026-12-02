@@ -8,14 +8,33 @@ name: Grubano — Cron scheduler (staging)
 # a named decision, not a typo. Everything else, production and unknown hosts alike, is
 # REFUSED and the whole workflow stops at `guard`.
 #
-# Every job is IDEMPOTENT and NO-OP when its feature flag is OFF (the flag-gated routes
-# return 403 { gated: true } and do no work), so extra runs are harmless. Secrets
-# (INTERNAL_CRON_TOKEN, CRON_SECRET, SMTP_*, ALERT_EMAIL) are passed via env → masked by
-# GitHub Actions and NEVER echoed (curl prints only the HTTP status, never the body/headers).
+# Every job is IDEMPOTENT and NO-OP when its feature flag is OFF, so extra runs are harmless.
+# R107 — HOW A FLAG-OFF ROUTE ANSWERS DEPENDS ON THE ROUTE (founder rules 2026-12-01): the
+# creator/franchise routes answer 404 with the EXACT body {"error":"Not found"} when the ROLE
+# is masked (CREATOR_ENABLED / FRANCHISE_ENABLED off); onboarding-nudges answers 200
+# {"gated":true}; stale-alerts answers 200 {"enabled":false}. These are "disabled" (expected,
+# the step stays green, with a ::warning title=cron <name> annotation). EVERYTHING ELSE that is
+# not the documented success is a REAL ERROR and turns the step RED: any other 404 or 409, 401,
+# ANY 403 (403 {"gated":true} included), 429, 400, 5xx, HTML, network.
+# The calls go through scripts/cron/cron-http-call.js (one spec per endpoint, one log line,
+# never the body/headers/token) and scripts/cron/cron-step.js (exit 0 ok, 3 disabled, 4
+# documented business block, anything else = failure). There is no `|| echo` any more: a
+# failure cannot be swallowed. Secrets (INTERNAL_CRON_TOKEN, CRON_SECRET, SMTP_*, ALERT_EMAIL)
+# are passed via env → masked by GitHub Actions and NEVER echoed. `--auth internal` sends the
+# X-Internal-Token header, `--auth bearer` sends Authorization: Bearer CRON_SECRET.
 #
-# NB: GitHub only fires `schedule` from the DEFAULT branch — this file becomes active when
-# merged to main (go-live). Until then, run on demand via "Run workflow" (workflow_dispatch).
+# PRODUCTION IS REFUSED AT STEP LEVEL TOO (fail-safe, deliberate): the jobs do NOT pass
+# CRON_ALLOW_PRODUCTION to the per-step re-check in cron-http-call.js / the cron scripts, so even if
+# the guard job accepted the attestation, no step would call production. Production crons would
+# need an explicit code change.
 #
+# R118 — SCHEDULER = cPANEL (founder decision 2026-12-02, option A). GitHub Actions `schedule` proved
+# unreliable for this repo (Nov 2026: 5% of the */20 ticks executed, daily runs 7-18 h late), so this
+# workflow has NO `schedule:` trigger any more: it is a MANUAL fallback (workflow_dispatch, groups
+# all/daily/monthly/sweep). The periodic runs are launched by the cPanel crontab through
+# scripts/cron/cpanel-run.js (same calls, same guard, same exit-code contract) — see docs/ops/crons.md.
+# The task table of cpanel-run.js is asserted equal to the steps of this file by tests/r118-cpanel-run.test.ts.
+
 # Required repo config: variable CRON_TARGET_BASE_URL ; secrets INTERNAL_CRON_TOKEN,
 # CRON_SECRET, ALERT_EMAIL, SMTP_HOST, SMTP_USER, SMTP_PASS.
 
@@ -27,17 +46,12 @@ on:
         type: choice
         default: all
         options: [all, daily, monthly, sweep]
-  schedule:
-    # P0-07 — the hourly `frequent` group (email agent) was REMOVED by founder
-    # decision: it is an automation with an external effect (LLM-written emails
-    # sent to real customers/creators/restaurateurs) and no human validation.
-    - cron: '*/20 * * * *' # sweep     — every 20 min (geoloc position retention — no-op when flag OFF)
-    - cron: '20 3 * * *'   # daily     — 03:20 UTC batch
-    - cron: '0 7 1 * *'    # monthly   — 1st, 07:00 UTC
 
-concurrency:
-  group: grubano-cron
-  cancel-in-progress: false
+# R107 — NO workflow-level concurrency (each sweep job has its OWN group, so a pending run of one
+# can never replace the pending run of the other). With GitHub semantics a newer PENDING run REPLACES an
+# older pending one in the same group, so the single shared group let a */20 sweep run queued
+# behind a running job cancel a pending daily/monthly run. Each job family now has its OWN
+# group (job level below); cancel-in-progress stays false: a running job is never interrupted.
 
 jobs:
   guard:
@@ -81,19 +95,26 @@ jobs:
     # Géoloc ÉTAPE 5 retention sweep — erases stale/orphaned CourierPosition rows past their TTL +
     # anonymises old terminal-order delivery coords. Each half is flag-gated → a NO-OP (zero counts)
     # while LOGISTICS_TRACKING_ENABLED / LOGISTICS_DISTANCE_FEE_ENABLED are OFF, so scheduling this
-    # before activation is harmless. CRON_SECRET is masked by Actions; curl prints only the status.
+    # before activation is harmless. CRON_SECRET is masked by Actions; only the status is printed.
     needs: guard
     if: >-
       github.event.schedule == '*/20 * * * *' ||
       (github.event_name == 'workflow_dispatch' && (inputs.group == 'all' || inputs.group == 'sweep'))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: grubano-cron-sweep-positions
+      cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: Sweep courier positions (no-op if LOGISTICS_TRACKING_ENABLED off)
         env:
           BASE: ${{ needs.guard.outputs.base }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        run: |
-          curl -sS -X POST "$BASE/api/logistics/positions/sweep" -H "Authorization: Bearer $CRON_SECRET" -o /dev/null -w "positions-sweep → HTTP %{http_code}\n"
+        run: node scripts/cron/cron-step.js positions-sweep -- node scripts/cron/cron-http-call.js --name positions-sweep --method POST --url "$BASE/api/logistics/positions/sweep" --auth bearer --spec positions-sweep
 
   sweep-order-emails:
     # P0-42 (vague 2) — rattrapage SERVEUR des confirmations de commande : les emails
@@ -107,13 +128,20 @@ jobs:
       github.event.schedule == '*/20 * * * *' ||
       (github.event_name == 'workflow_dispatch' && (inputs.group == 'all' || inputs.group == 'sweep'))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: grubano-cron-sweep-order-emails
+      cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: Order confirmation catch-up sweep (idempotent — no-op when nothing is missing)
         env:
           BASE: ${{ needs.guard.outputs.base }}
           TOK: ${{ secrets.INTERNAL_CRON_TOKEN }}
-        run: |
-          curl -sS -X POST "$BASE/api/admin/orders/confirm-sweep" -H "X-Internal-Token: $TOK" -o /dev/null -w "orders-confirm-sweep → HTTP %{http_code}\n"
+        run: node scripts/cron/cron-step.js orders-confirm-sweep -- node scripts/cron/cron-http-call.js --name orders-confirm-sweep --method POST --url "$BASE/api/admin/orders/confirm-sweep" --auth internal --spec orders-confirm-sweep
 
   daily:
     needs: guard
@@ -121,15 +149,21 @@ jobs:
       github.event.schedule == '20 3 * * *' ||
       (github.event_name == 'workflow_dispatch' && (inputs.group == 'all' || inputs.group == 'daily'))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: grubano-cron-daily
+      cancel-in-progress: false
     env:
       BASE: ${{ needs.guard.outputs.base }}
       TOK: ${{ secrets.INTERNAL_CRON_TOKEN }}
+    # R107 — every step after the first runs even when an earlier one failed
+    # (`!cancelled()`), so one failure does not hide the others — but the JOB still ends RED.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Ledger consistency probe (read-only) + creator earnings maturation
+      - name: Ledger consistency probe (read-only)
         env:
           SITE_URL: ${{ needs.guard.outputs.base }}
           INTERNAL_CRON_TOKEN: ${{ secrets.INTERNAL_CRON_TOKEN }}
@@ -137,9 +171,17 @@ jobs:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
-        run: |
-          node scripts/cron/ledger-check-probe.js || echo "ledger probe reported issues (see log)"
-          node scripts/cron/creator-earnings-mature.js || echo "earnings maturation non-zero exit (see log)"
+        run: node scripts/cron/cron-step.js ledger-check-probe -- node scripts/cron/ledger-check-probe.js
+      - name: Creator earnings maturation (disabled while CREATOR_ENABLED is off)
+        if: ${{ !cancelled() }}
+        env:
+          SITE_URL: ${{ needs.guard.outputs.base }}
+          INTERNAL_CRON_TOKEN: ${{ secrets.INTERNAL_CRON_TOKEN }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+        run: node scripts/cron/cron-step.js creator-earnings-mature -- node scripts/cron/creator-earnings-mature.js
       # P0-07 — step "Claims auto-approve" REMOVED by founder decision.
       # runClaimAutoApproval() auto-approves 24h-timeout claims AND refunds them
       # (lib/claims.ts:309-316 → approveClaim('auto_timeout') → triggerClaimRefund),
@@ -147,17 +189,17 @@ jobs:
       # are untouched — an admin can still trigger it deliberately; it is simply
       # no longer scheduled.
       - name: Creator payouts (no-op if CREATOR_PAYOUT_ENABLED off)
-        run: |
-          curl -sS -X POST "$BASE/api/admin/creator-payouts/run" -H "X-Internal-Token: $TOK" -o /dev/null -w "creator-payouts → HTTP %{http_code}\n"
+        if: ${{ !cancelled() }}
+        run: node scripts/cron/cron-step.js creator-payouts -- node scripts/cron/cron-http-call.js --name creator-payouts --method POST --url "$BASE/api/admin/creator-payouts/run" --auth internal --spec creator-payouts
       - name: Onboarding nudges (no-op if ONBOARDING_NUDGE_ENABLED off)
-        run: |
-          curl -sS -X POST "$BASE/api/admin/onboarding-nudges/run" -H "X-Internal-Token: $TOK" -o /dev/null -w "onboarding-nudges → HTTP %{http_code}\n"
+        if: ${{ !cancelled() }}
+        run: node scripts/cron/cron-step.js onboarding-nudges -- node scripts/cron/cron-http-call.js --name onboarding-nudges --method POST --url "$BASE/api/admin/onboarding-nudges/run" --auth internal --spec onboarding-nudges
       - name: Ghost-order reconciliation sweep (READ-ONLY — list + admin digest, no money action)
-        run: |
-          curl -sS "$BASE/api/admin/reconcile-ghost-orders" -H "X-Internal-Token: $TOK" -o /dev/null -w "reconcile-ghost-orders → HTTP %{http_code}\n"
+        if: ${{ !cancelled() }}
+        run: node scripts/cron/cron-step.js reconcile-ghost-orders -- node scripts/cron/cron-http-call.js --name reconcile-ghost-orders --method GET --url "$BASE/api/admin/reconcile-ghost-orders" --auth internal --spec reconcile-ghost-orders
       - name: Stale-claims heads-up (P0-39 — READ-ONLY, one idempotent alert per claim, NO auto action)
-        run: |
-          curl -sS "$BASE/api/admin/claims/stale-alerts" -H "X-Internal-Token: $TOK" -o /dev/null -w "claims-stale-alerts → HTTP %{http_code}\n"
+        if: ${{ !cancelled() }}
+        run: node scripts/cron/cron-step.js claims-stale-alerts -- node scripts/cron/cron-http-call.js --name claims-stale-alerts --method GET --url "$BASE/api/admin/claims/stale-alerts" --auth internal --spec claims-stale-alerts
       # ── CLAIMS BATCH 2 — STRANDED-RECONCILIATION RECOVERY ─────────────────────────
       # Stripe does not guarantee webhook delivery. Without a caller, a claim whose refund
       # webhook was lost stays 'refunding' for ever while its Refund row is long terminal.
@@ -165,8 +207,8 @@ jobs:
       # it applies the same idempotent CAS the webhook applies, from the Refund row that
       # already exists. (Contrast the P0-07 step removed above, which DID pay out.)
       - name: Claims refund reconciliation recovery (NO money action — replays a lost webhook only)
-        run: |
-          curl -sS -X POST "$BASE/api/admin/claims/reconcile-refunds" -H "X-Internal-Token: $TOK" -o /dev/null -w "claims-reconcile-refunds → HTTP %{http_code}\n"
+        if: ${{ !cancelled() }}
+        run: node scripts/cron/cron-step.js claims-reconcile-refunds -- node scripts/cron/cron-http-call.js --name claims-reconcile-refunds --method POST --url "$BASE/api/admin/claims/reconcile-refunds" --auth internal --spec claims-reconcile-refunds
 
   monthly:
     needs: guard
@@ -174,6 +216,10 @@ jobs:
       github.event.schedule == '0 7 1 * *' ||
       (github.event_name == 'workflow_dispatch' && (inputs.group == 'all' || inputs.group == 'monthly'))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: grubano-cron-monthly
+      cancel-in-progress: false
     env:
       BASE: ${{ needs.guard.outputs.base }}
       TOK: ${{ secrets.INTERNAL_CRON_TOKEN }}
@@ -190,7 +236,7 @@ jobs:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
-        run: node scripts/cron/monthly-invoices.js || echo "monthly invoices non-zero exit (see log)"
+        run: node scripts/cron/cron-step.js monthly-invoices -- node scripts/cron/monthly-invoices.js
       - name: Franchise settlement (no-op if FRANCHISE_SETTLEMENT_ENABLED off)
-        run: |
-          curl -sS -X POST "$BASE/api/admin/franchise-settlements/run" -H "X-Internal-Token: $TOK" -o /dev/null -w "franchise-settlement → HTTP %{http_code}\n"
+        if: ${{ !cancelled() }}
+        run: node scripts/cron/cron-step.js franchise-settlements -- node scripts/cron/cron-http-call.js --name franchise-settlements --method POST --url "$BASE/api/admin/franchise-settlements/run" --auth internal --spec franchise-settlements

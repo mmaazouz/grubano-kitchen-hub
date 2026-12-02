@@ -118,7 +118,7 @@ const url  = `${SITE_URL}/api/admin/ledger/check?from=${encodeURIComponent(from.
   }
 
   if (res.status !== 200 || !res.parsed) {
-    console.error(`[LEDGER PROBE] HTTP ${res.status} — response: ${String(res.body).slice(0, 400)}`)
+    console.error(`[LEDGER PROBE] HTTP ${res.status} — response (escaped, one line): ${JSON.stringify(String(res.body).slice(0, 400))}`)
     process.exit(1)
   }
 

@@ -20,6 +20,9 @@
 //   0  invoice generation call succeeded (even if 0 invoices) AND recap mail
 //      was sent (or ALERT_EMAIL is unset → log-only mode is acceptable)
 //   1  network/HTTP error, OR recap mail SMTP error
+//   4  BLOCKED by a documented business rule (R107): 409 with code=legal_identity_incomplete
+//      (the legal identity of the issuer is incomplete — nothing to retry until it is filled).
+//      Any OTHER non-200 stays 1. cPanel logs with `>> log 2>&1`, so 4 is harmless there.
 
 'use strict'
 
@@ -67,6 +70,10 @@ if (!TARGET.ok) {
   process.exit(1)
 }
 const SITE_URL    = TARGET.base
+// R107 — load the outcome classifier NOW, before any network call: a file missing after a partial
+// FTP sync must fail HERE, not after the maturation/invoicing request already went out.
+const { classifyOutcome, exitCodeFor } = require(path.join(__dirname, 'cron-outcome.js'))
+const { SPECS } = require(path.join(__dirname, 'cron-http-call.js'))
 const ALERT_EMAIL = (process.env.ALERT_EMAIL || '').trim()
 
 if (!TOKEN) {
@@ -129,8 +136,16 @@ function postJson(rawUrl, headers, body) {
     process.exit(1)
   }
 
-  if (res.status !== 200 || !res.parsed) {
-    console.error(`[INVOICE CRON] HTTP ${res.status} — response: ${String(res.body).slice(0, 400)}`)
+  // R107 — a documented business block is not a crash: classify it (classifier loaded right after the guard).
+  const verdict = classifyOutcome({ status: res.status, body: res.parsed ?? res.body }, SPECS['invoices-generate'])
+  if (verdict.kind === 'blocked') {
+    console.log(`::warning title=cron monthly-invoices::monthly-invoices → HTTP ${res.status} (blocked: ${String(verdict.reason).replace(/[\r\n%]+/g, ' ')})`)
+    console.error(`[INVOICE CRON] BLOCKED (${verdict.reason}) — no invoice generated for ${targetMonth}.`)
+    process.exit(exitCodeFor('blocked'))
+  }
+
+  if (res.status !== 200 || !res.parsed || verdict.kind !== 'ok') {
+    console.error(`[INVOICE CRON] HTTP ${res.status} — response (escaped, one line): ${JSON.stringify(String(res.body).slice(0, 400))}`)
     process.exit(1)
   }
 

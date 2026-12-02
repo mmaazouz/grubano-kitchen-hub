@@ -114,3 +114,100 @@ retry borné (backoff 1→2→5→10→20→30 min, abandon après 8 échecs + m
 `admin_email_giveup`) ; battement `~/.grubano/order-notify-heartbeat.json`. Contrat complet :
 `docs/ops/ORDER-NOTIFICATION-RELIABILITY.md`. Le job `sweep-order-emails` de `cron.yml` et la route admin restent
 utilisables (redondance idempotente) mais ne sont plus le mécanisme de fiabilité.
+
+## 5. R107 — résultats attendus par appel (cron.yml ne peut plus être « faux vert »)
+
+Décision fondateur 2026-12-01 : **GitHub (`cron.yml`) est le scheduler UNIQUE cible** pour
+`ledger-check-probe`, `creator-earnings-mature` et `monthly-invoices`. **Les lignes cPanel
+(§2) restent ACTIVES tant que le fondateur n'a pas autorisé la bascule** : jusque-là, ces trois
+tâches tournent deux fois par période (idempotent, mais alertes/mails doublés).
+
+Avant R107, `curl` sans `--fail` et `node X.js || echo` rendaient tous les jobs verts quoi que
+réponde le serveur (constaté le 2026-12-01 : creator-earnings 404, invoices 409, creator-payouts
+404, franchise-settlements 404, tous verts). Désormais chaque appel passe par
+`scripts/cron/cron-http-call.js` (une spec par endpoint ; re-valide `BASE` avec le garde ; ne
+suit pas les redirections ; imprime UNE ligne, jamais le corps/en-têtes/token) puis par
+`scripts/cron/cron-step.js`. Classification dans `scripts/cron/cron-outcome.js`.
+
+**Codes de sortie** : `0` ok · `1` erreur réelle (step ROUGE) · `3` désactivé par design
+(flag OFF, réponse prédéfinie EXACTE ; step vert + annotation `::warning title=cron <nom>::`) · `4`
+bloqué par règle métier documentée (step vert + même annotation). cPanel redirige vers un log (`>> log 2>&1`) : 3 et 4 y sont inoffensifs.
+
+| Tâche | Endpoint | ok | disabled (exit 3) | blocked (exit 4) | error (exit 1) |
+|---|---|---|---|---|---|
+| positions-sweep | POST `/api/logistics/positions/sweep` (Bearer CRON_SECRET) | 200 (no-op flags OFF) | — | — | tout le reste |
+| orders-confirm-sweep | POST `/api/admin/orders/confirm-sweep` | 200 | — | — | tout le reste |
+| creator-payouts | POST `/api/admin/creator-payouts/run` | 200 | 404 avec le corps EXACT `{"error":"Not found"}` (CREATOR_ENABLED off) | — | tout autre 404/409, 401, **tout 403 (y compris `{gated:true}`)**, 429, 400, 5xx, HTML, réseau |
+| onboarding-nudges | POST `/api/admin/onboarding-nudges/run` | 200 | 200 `{gated:true}` | — | tout le reste |
+| reconcile-ghost-orders | GET `/api/admin/reconcile-ghost-orders` | 200 | — | — | tout le reste |
+| claims-stale-alerts | GET `/api/admin/claims/stale-alerts` | 200 | 200 `{enabled:false}` | — | tout le reste |
+| claims-reconcile-refunds | POST `/api/admin/claims/reconcile-refunds` | 200 | — | — | tout le reste |
+| franchise-settlements | POST `/api/admin/franchise-settlements/run` | 200 | 404 avec le corps EXACT `{"error":"Not found"}` (FRANCHISE_ENABLED off) | — | idem creator-payouts |
+| ledger-check-probe.js | GET `/api/admin/ledger/check` | 200 (`ok:false` → mail d'alerte du script, exit 0) | — | — | tout non-200 |
+| creator-earnings-mature.js | POST `/api/admin/creator-earnings/mature` | 200 | 404 avec le corps EXACT `{"error":"Not found"}` (CREATOR_ENABLED off) → exit 3 | — | tout le reste |
+| monthly-invoices.js | POST `/api/admin/invoices/generate` | 200 | — | 409 `code: "legal_identity_incomplete"` → exit 4 | tout le reste (un autre 409 = erreur) |
+
+**Règles fondateur 2026-12-01.** Un 404 n'est toléré (« disabled ») que pour une tâche volontairement
+désactivée ET un corps prédéfini EXACT : objet JSON dont les clés propres sont exactement `{error}` avec la
+valeur exactement `"Not found"` (`{"error":"Not found","x":1}`, `{"error":"not found"}`, page HTML, corps vide
+→ ERREUR). Seules `creator-payouts`, `franchise-settlements` et `creator-earnings-mature` le tolèrent.
+Un 409 n'est toléré (« blocked ») que sur `invoices-generate` avec `code === "legal_identity_incomplete"`.
+Tout autre 404/409, 401, **tout 403 (y compris `{"gated":true}`)**, 5xx, HTML, réponse inattendue = ERREUR
+(exit 1, step rouge). Seuls restent « disabled » deux 200 : `{gated:true}` (onboarding-nudges) et
+`{enabled:false}` (claims-stale-alerts).
+
+Consequence: if CREATOR_ENABLED / FRANCHISE_ENABLED is turned on while CREATOR_PAYOUT_ENABLED / FRANCHISE_SETTLEMENT_ENABLED stays off, the route answers 403 gated and the step goes RED by founder decision (2026-12-01) — turn both on together or accept the red.
+
+**Concurrence** : plus de groupe au niveau workflow (un run « pending » plus récent REMPLAÇAIT un
+run pending plus ancien du même groupe : un sweep */20 pouvait annuler un daily/mensuel en
+attente). Groupes par job, `cancel-in-progress: false` : `grubano-cron-sweep-positions`, `grubano-cron-sweep-order-emails` (timeout 5 min chacun), `grubano-cron-daily`, `grubano-cron-monthly`. `daily` et `monthly` : `timeout-minutes: 15` ;
+les steps suivant le premier ont `if: !cancelled()` pour qu'un échec ne masque pas les autres
+(le job reste ROUGE).
+
+**Succès strict** : un 200 n'est « ok » que si le corps est un OBJET JSON (HTML, texte, tableau → erreur) et
+porte le marqueur de la route : `ok === true` (booléen strict) pour sweep, confirm-sweep, creator-payouts,
+onboarding-nudges, ghost-orders, stale-alerts, reconcile-refunds, franchise-settlements, creator-earnings ;
+tableau `invoices` pour invoices/generate. (La spec `ledger-check` de `cron-http-call.js` n'est appelée par
+aucun step : `ledger-check-probe.js` fait son propre appel HTTP et sa propre classification.) `gated` doit être
+le booléen `true`. Sorties disabled/blocked = annotation `::warning title=cron <nom>::<nom> → HTTP <code> (<kind>: <raison>)`
+(visible dans le résumé du run, avec le nom de la tâche ET la raison ; jamais le corps).
+
+**« disabled » ≠ authentification vérifiée** : sur creator-payouts, franchise-settlements, creator-earnings,
+onboarding-nudges et stale-alerts, le test du drapeau précède le contrôle du jeton. Un jeton faux ou expiré y
+apparaît donc « disabled » (vert + warning) tant que le flag est off. Il est détecté par confirm-sweep, ghost-orders et reconcile-refunds
+(même jeton, non gatés) qui passent alors au rouge dans le même run.
+
+**Production refusée aussi au niveau step** : les jobs ne transmettent PAS `CRON_ALLOW_PRODUCTION` à la
+re-vérification par step (`cron-http-call.js`, scripts) ; même si le job `guard` acceptait l'attestation, aucun
+step n'appellerait la production (fail-safe délibéré : des crons production exigeraient un changement de code explicite).
+
+## 6. Ordonnanceur cPanel (option A, 2026-12-02)
+
+**Décision fondateur 2026-12-02 (option A)** : le `schedule` GitHub Actions est inutilisable pour ce dépôt (nov. 2026 : 5 % des ticks `*/20` exécutés, quotidien en retard de 7 à 18 h). **Les crons cPanel o2switch deviennent le SEUL ordonnanceur.** `.github/workflows/cron.yml` n'a plus de `schedule:` : il reste un **secours manuel** (`workflow_dispatch`, groupes all/daily/monthly/sweep).
+
+Les 3 lignes cPanel existantes (§2 : `ledger-check-probe` 07:00, `monthly-invoices` le 1er 08:00, `creator-earnings-mature` 06:30) **ne changent pas**.
+
+Les tâches HTTP qui ne tournaient que sur GitHub sont lancées par `scripts/cron/cpanel-run.js <tâche>` (livré par le deploy avec `scripts/cron/*.js`). Il lit `<app>/.env.local` (même lecteur que `server.js` : CRLF, guillemets, variable déjà posée gagne) dans un objet privé, prend `CRON_TARGET_BASE_URL` sinon `NEXTAUTH_URL`, la passe au garde existant `cron-target-guard.js` (staging https sans chemin ; **production refusée**, `CRON_ALLOW_PRODUCTION` jamais lu), puis exécute le même appel et le même contrat de sortie que le step du workflow (0 = ok, disabled/blocked = 0 + `::warning`, sinon 1). Verrou par tâche `tmp/cron-locks/<tâche>.lock` (périmé après 15 min ; un second lancement concurrent sort en 0 avec « skipped: previous run still active »). Chaque ligne de sortie est préfixée `<ISO UTC> <tâche>` ; jamais de jeton, d'en-tête, de corps ni d'environnement.
+
+### Crontab proposé (horloge serveur UTC+1, minutes décalées pour éviter les pics)
+
+```cron
+# Sweeps (toutes les 20 min, décalés l'un de l'autre et des :00/:20/:40)
+7,27,47 * * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js positions-sweep >> /home/deyi0010/logs/cron-positions-sweep.log 2>&1
+9,29,49 * * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js orders-confirm-sweep >> /home/deyi0010/logs/cron-orders-confirm-sweep.log 2>&1
+# Quotidiens HTTP (à partir de 04:20 heure serveur, espacés de 10 min)
+20 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js creator-payouts >> /home/deyi0010/logs/cron-creator-payouts.log 2>&1
+30 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js onboarding-nudges >> /home/deyi0010/logs/cron-onboarding-nudges.log 2>&1
+40 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js reconcile-ghost-orders >> /home/deyi0010/logs/cron-reconcile-ghost-orders.log 2>&1
+50 4 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js claims-stale-alerts >> /home/deyi0010/logs/cron-claims-stale-alerts.log 2>&1
+0 5 * * *   cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js claims-reconcile-refunds >> /home/deyi0010/logs/cron-claims-reconcile-refunds.log 2>&1
+# Mensuel (le 1er, après monthly-invoices 08:00)
+20 8 1 * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js franchise-settlements >> /home/deyi0010/logs/cron-franchise-settlements.log 2>&1
+```
+
+Notes :
+- Créer les fichiers de log **en 0600 avant** la première exécution (`umask 077; touch ~/logs/cron-<tâche>.log`) : `>>` les créerait sinon avec le umask par défaut.
+- `.env.local` doit rester en 0600 (le lanceur avertit sur POSIX si le mode est plus large, sans échouer).
+- Les secrets requis dans `.env.local` : `CRON_SECRET` (positions-sweep, Bearer), `INTERNAL_CRON_TOKEN` (les autres, `X-Internal-Token`), `NEXTAUTH_URL` ou `CRON_TARGET_BASE_URL` (staging).
+- Le tableau des tâches vit **uniquement** dans `cpanel-run.js` ; `tests/r118-cpanel-run.test.ts` le compare au `cron.yml` (méthode, chemin, auth, spec) pour qu'ils ne dérivent pas.
+- **RIEN ne doit être ajouté au crontab cPanel sans une autorisation fondateur séparée** : ce bloc est une proposition, il n'a pas été installé. Ne pas activer en même temps un `schedule` GitHub (doublon).

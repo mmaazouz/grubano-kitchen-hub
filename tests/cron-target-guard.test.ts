@@ -188,7 +188,7 @@ describe('B2 — the cron target guard REFUSES; it does not watch', () => {
 
 describe('B2 — the workflow cannot reach production either', () => {
   const wf = yaml.load(read('.github/workflows/cron.yml')) as {
-    on: { schedule: Array<{ cron: string }> }
+    on: Record<string, unknown>
     jobs: Record<string, { needs?: string | string[]; outputs?: Record<string, string>; steps?: Array<Record<string, unknown>> }>
   }
 
@@ -225,8 +225,9 @@ describe('B2 — the workflow cannot reach production either', () => {
     }
   })
 
-  it('the three schedules are unchanged — this lot added no cadence', () => {
-    expect((wf.on.schedule ?? []).map((s) => s.cron)).toEqual(['*/20 * * * *', '20 3 * * *', '0 7 1 * *'])
+  it('R118 — GitHub no longer schedules anything (cPanel is the scheduler): no `schedule` trigger, manual dispatch only', () => {
+    expect(wf.on.schedule).toBeUndefined()
+    expect(Object.keys(wf.on)).toEqual(['workflow_dispatch'])
   })
 })
 
@@ -266,6 +267,9 @@ describe('B2 — the three cron scripts: the silent production default is gone, 
       const dir = join(root, 'scripts', 'cron')
       mkdirSync(dir, { recursive: true })
       copyFileSync(GUARD_PATH, join(dir, 'cron-target-guard.js'))
+      // R107: the two scripts load cron-outcome.js / cron-http-call.js right after the guard (deploy ships scripts/cron/*.js).
+      copyFileSync('scripts/cron/cron-outcome.js', join(dir, 'cron-outcome.js'))
+      copyFileSync('scripts/cron/cron-http-call.js', join(dir, 'cron-http-call.js'))
       copyFileSync(script, join(dir, 'entry.js'))
       const r = spawnSync(process.execPath, [join(dir, 'entry.js')], {
         cwd: root,
