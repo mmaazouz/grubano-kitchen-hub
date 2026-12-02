@@ -61,6 +61,37 @@ it('unknown restaurant → 404', async () => {
   expect((await POST(req({ restaurantId: 'nope', address: '12 rue X' }))).status).toBe(404)
 })
 
+// Confidentiality (28/10) — the fee is 150 + 50 × km cents clamped to [199, 900]: one cent is
+// ~20 m, so three probe addresses would locate the establishment. Only a PUBLISHED one (whose
+// pickup address its public page already shows) may be quoted, exactly like POST /api/orders.
+it('quotes only a publicly listed restaurant (isActive, not archived), like POST /api/orders', async () => {
+  await POST(req({ restaurantId: 'r1', address: '12 rue X' }))
+  expect(db.restaurant.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+    where: { id: 'r1', isActive: true, archivedAt: null },
+  }))
+})
+
+it('paused or archived restaurant → the same 404 as an unknown one, no geocode, no fee', async () => {
+  const rows = [
+    { id: 'pub',      isActive: true,  archivedAt: null,       lat: 48.86, lng: 2.35, city: 'Paris', deliveryFee: 4.5 },
+    { id: 'paused',   isActive: false, archivedAt: null,       lat: 48.86, lng: 2.35, city: 'Paris', deliveryFee: 4.5 },
+    { id: 'archived', isActive: true,  archivedAt: new Date(), lat: 48.86, lng: 2.35, city: 'Paris', deliveryFee: 4.5 },
+  ]
+  // Prisma `where` equality on every key: a row is found only if it matches all of them.
+  db.restaurant.findFirst.mockImplementation(async (args: { where: Record<string, unknown> }) =>
+    rows.find((r) => Object.entries(args.where).every(([k, v]) => (r as Record<string, unknown>)[k] === v)) ?? null)
+  const unknown = await POST(req({ restaurantId: 'nope', address: '12 rue X' }))
+  const unknownBody = await unknown.json()
+  for (const id of ['paused', 'archived']) {
+    const res = await POST(req({ restaurantId: id, address: '12 rue X' }))
+    expect(res.status).toBe(unknown.status)
+    expect(await res.json()).toEqual(unknownBody)
+  }
+  expect(feeLib.resolveDistanceDeliveryFee).not.toHaveBeenCalled()
+  const pub = await POST(req({ restaurantId: 'pub', address: '12 rue X' }))
+  expect(await pub.json()).toEqual({ enabled: true, mode: 'distance', feeCents: 300 })
+})
+
 it('invalid body → 400', async () => {
   expect((await POST(req({ restaurantId: '' }))).status).toBe(400)
 })

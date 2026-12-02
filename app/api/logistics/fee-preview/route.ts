@@ -40,8 +40,11 @@ export async function POST(req: NextRequest) {
     const parsed = previewSchema.safeParse(body)
     if (!parsed.success) return NextResponse.json({ error: 'Requête invalide' }, { status: 400 })
 
+    // PUBLISHED establishments only, exactly like POST /api/orders. The quote is 150 + 50 × km
+    // cents (one cent ≈ 20 m): for a paused / unpublished one, three probe addresses would give
+    // away the location its public page hides. Same 404 as an unknown id (no enumeration).
     const restaurant = await prisma.restaurant.findFirst({
-      where:  { id: parsed.data.restaurantId, archivedAt: null },
+      where:  { id: parsed.data.restaurantId, isActive: true, archivedAt: null },
       select: { lat: true, lng: true, city: true, deliveryFee: true },
     })
     if (!restaurant) return NextResponse.json({ error: 'Restaurant introuvable' }, { status: 404 })

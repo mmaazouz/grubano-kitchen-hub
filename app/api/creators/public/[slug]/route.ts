@@ -5,6 +5,7 @@ import { publicFace } from '@/lib/dish-sheet'
 import { readDishSheets } from '@/lib/dish-sheet-db'
 import { readCreatorRoles } from '@/lib/creator-roles'
 import { isCreatorEnabled } from '@/lib/creator-account'
+import { isPubliclyListed } from '@/lib/public-restaurant'
 
 // PUBLIC, read-only, no auth. A dynamic param route is server-rendered on demand.
 export const dynamic = 'force-dynamic'
@@ -24,7 +25,12 @@ export const dynamic = 'force-dynamic'
 //
 // Data path (verified):
 //   Creator → CreatorDish (approved) → DishAdoption (active)
-//           → Brand → Operator → Restaurant { id, name, city }
+//           → Brand → Restaurant { id, name, city, lat, lng }
+//
+// PRIVACY (hotfix 2026-10-27) — `servedAt` only lists PUBLISHED establishments
+// (isActive && !archivedAt, lib/public-restaurant.isPubliclyListed). An
+// adoption whose establishment is under admin review, paused or archived no
+// longer puts its name + housenumber-precise coordinates on a public page.
 export async function GET(
   _req: Request,
   { params }: { params: { slug: string } },
@@ -83,7 +89,9 @@ export async function GET(
                     restaurant: {
                       // lat/lng (nullable) feed the /chef proximity sort — Mission
                       // 1 Creator Studio. null stays null, never coerced to 0.
-                      select: { id: true, name: true, city: true, lat: true, lng: true },
+                      // isActive/archivedAt are read ONLY to filter servedAt to
+                      // published establishments — never serialized.
+                      select: { id: true, name: true, city: true, lat: true, lng: true, isActive: true, archivedAt: true },
                     },
                   },
                 },
@@ -152,14 +160,23 @@ export async function GET(
         select: { id: true, creatorDishId: true, message: true, suggestedDiscountPct: true, endDate: true },
       })
       if (camps.length > 0) {
+        // PRIVACY — participants are PUBLISHED establishments only (the same rule as
+        // `servedAt` below and the public promos feed): an establishment under admin
+        // review, paused or archived is not named on a public page.
         const promos = await prisma.promotion.findMany({
-          where:  { campaignId: { in: camps.map(c => c.id) }, active: true },
-          select: { campaignId: true, brand: { select: { restaurant: { select: { id: true, name: true, city: true } } } } },
+          where:  {
+            campaignId: { in: camps.map(c => c.id) }, active: true,
+            brand: { restaurant: { isActive: true, archivedAt: null } },
+          },
+          select: {
+            campaignId: true,
+            brand: { select: { restaurant: { select: { id: true, name: true, city: true, isActive: true, archivedAt: true } } } },
+          },
         })
         const partByCampaign = new Map<string, Array<{ id: string; name: string; city: string }>>()
         for (const p of promos) {
           const r = p.brand?.restaurant
-          if (!p.campaignId || !r) continue
+          if (!p.campaignId || !r || !isPubliclyListed(r)) continue
           const list = partByCampaign.get(p.campaignId) ?? []
           if (!list.some(x => x.id === r.id)) list.push({ id: r.id, name: r.name, city: r.city })
           partByCampaign.set(p.campaignId, list)
@@ -189,7 +206,7 @@ export async function GET(
         // diverge — intended (complément Mission 1).
         salesCount += salesByAdoption.get(a.id) ?? 0
         const r = a.brand?.restaurant
-        if (!r || seen.has(r.id)) continue
+        if (!r || !isPubliclyListed(r) || seen.has(r.id)) continue
         seen.add(r.id)
         allRestaurantIds.add(r.id)
         servedAt.push({

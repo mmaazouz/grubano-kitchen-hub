@@ -177,6 +177,8 @@ beforeEach(() => {
   db.dishAdoption.findMany.mockResolvedValue([])      // no adopted dish
   db.order.create.mockResolvedValue({ id: 'order1' })
   db.order.update.mockResolvedValue({ id: 'order1', status: 'awaiting_payment', updatedAt: new Date(0) })
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   // Loyalty + email collaborators of the PATCH route (best-effort blocks).
   // R98 — also serves POST /api/orders' identity re-read by stable id (id + active status added).
   db.operator.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
@@ -297,7 +299,7 @@ describe("P1 — PATCH /api/orders/[id]/status (machine d'états)", () => {
     ]
     for (const [from, to] of chain) {
       db.order.findUnique.mockResolvedValue(pickupOrder({ status: from }))
-      db.order.update.mockResolvedValue({ id: 'order1', status: to, updatedAt: new Date(0) })
+      db.order.updateMany.mockResolvedValue({ count: 1 })
       const res = await patchTo(to)
       expect(res.status, `${from} → ${to}`).toBe(200)
       expect((await res.json()).status).toBe(to)
@@ -307,7 +309,7 @@ describe("P1 — PATCH /api/orders/[id]/status (machine d'états)", () => {
   it('[PASS-ACTUEL] la branche livraison ready→picked_up→delivered reste valide (non touchée par le raccourci pickup)', async () => {
     for (const [from, to] of [['ready', 'picked_up'], ['picked_up', 'delivered']] as const) {
       db.order.findUnique.mockResolvedValue(pickupOrder({ status: from, fulfillmentType: 'delivery' }))
-      db.order.update.mockResolvedValue({ id: 'order1', status: to, updatedAt: new Date(0) })
+      db.order.updateMany.mockResolvedValue({ count: 1 })
       expect((await patchTo(to)).status, `${from} → ${to}`).toBe(200)
     }
   })
@@ -347,7 +349,7 @@ describe("P1 — PATCH /api/orders/[id]/status (machine d'états)", () => {
   it('[PASS-ACTUEL] annulation possible depuis received / preparing / ready (côté resto)', async () => {
     for (const from of ['received', 'preparing', 'ready']) {
       db.order.findUnique.mockResolvedValue(pickupOrder({ status: from }))
-      db.order.update.mockResolvedValue({ id: 'order1', status: 'cancelled', updatedAt: new Date(0) })
+      db.order.updateMany.mockResolvedValue({ count: 1 })
       expect((await patchTo('cancelled')).status, `${from} → cancelled`).toBe(200)
     }
   })
@@ -365,6 +367,7 @@ describe("P1 — PATCH /api/orders/[id]/status (machine d'états)", () => {
     getTokenMock.mockResolvedValue({ sub: 'cust1', role: 'consumer' })
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'received' }))
     expect((await patchTo('preparing')).status).toBe(403)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 
@@ -374,6 +377,7 @@ describe("P1 — PATCH /api/orders/[id]/status (machine d'états)", () => {
     })
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'received' }))
     expect((await patchTo('preparing')).status).toBe(404)
+    expect(db.order.updateMany).not.toHaveBeenCalled()
     expect(db.order.update).not.toHaveBeenCalled()
   })
 })
@@ -391,7 +395,7 @@ describe("P1 — points fidélité au passage 'delivered'", () => {
 
   it("[PASS-ACTUEL] à 'delivered' : upsert LoyaltyCustomer par email + incrément pointsEarned + ligne 'earn' dans UNE transaction", async () => {
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'picked_up', fulfillmentType: 'delivery', pointsEarned: 20 }))
-    db.order.update.mockResolvedValue({ id: 'order1', status: 'delivered', updatedAt: new Date(0) })
+    db.order.updateMany.mockResolvedValue({ count: 1 })
 
     const res = await patchTo('delivered')
     expect(res.status).toBe(200)
@@ -435,7 +439,7 @@ describe("P1 — points fidélité au passage 'delivered'", () => {
 
   it('[PASS-ACTUEL] la remise en main propre pickup (ready→delivered) crédite AUSSI les points', async () => {
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'ready', pointsEarned: 20 }))
-    db.order.update.mockResolvedValue({ id: 'order1', status: 'delivered', updatedAt: new Date(0) })
+    db.order.updateMany.mockResolvedValue({ count: 1 })
 
     expect((await patchTo('delivered')).status).toBe(200)
     expect(db.loyaltyCustomer.update).toHaveBeenCalledWith(
@@ -444,16 +448,17 @@ describe("P1 — points fidélité au passage 'delivered'", () => {
     // D′ L6 (spec v2 §7.1 E4) — a click & collect hand-off IS the delivery for the claim window too:
     // the SAME write stamps the anchor, so a pickup customer can date their 48 hours exactly like a
     // delivery one. One write, both fields — never a second update.
-    expect(db.order.update).toHaveBeenCalledTimes(1)
-    expect(db.order.update).toHaveBeenCalledWith({
-      where: { id: 'order1' },
+    expect(db.order.updateMany).toHaveBeenCalledTimes(1)
+    // AUDIT M5 (2026-10-29): the write is a compare-and-set on the status that was read.
+    expect(db.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'order1', status: 'ready' },
       data:  { status: 'delivered', deliveredAt: expect.any(Date) },
     })
   })
 
   it("[PASS-ACTUEL] idempotent : une ligne 'earn' déjà présente pour la commande → aucun re-crédit", async () => {
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'ready', pointsEarned: 20 }))
-    db.order.update.mockResolvedValue({ id: 'order1', status: 'delivered', updatedAt: new Date(0) })
+    db.order.updateMany.mockResolvedValue({ count: 1 })
     db.loyaltyTransaction.findFirst.mockResolvedValue({ id: 'prior-earn' })
 
     expect((await patchTo('delivered')).status).toBe(200)
@@ -464,7 +469,7 @@ describe("P1 — points fidélité au passage 'delivered'", () => {
 
   it("[PASS-ACTUEL] aucun crédit AVANT 'delivered' — preparing→ready n'écrit rien côté fidélité", async () => {
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'preparing', pointsEarned: 20 }))
-    db.order.update.mockResolvedValue({ id: 'order1', status: 'ready', updatedAt: new Date(0) })
+    db.order.updateMany.mockResolvedValue({ count: 1 })
 
     expect((await patchTo('ready')).status).toBe(200)
     expect(db.loyaltyTransaction.findFirst).not.toHaveBeenCalled()
@@ -472,12 +477,12 @@ describe("P1 — points fidélité au passage 'delivered'", () => {
     // D′ L6 — and no prorata replay before the earn exists: the whole block is behind 'delivered'.
     // The write of an intermediate step carries the status alone — no anchor before the hand-off.
     expect(db.refund.findMany).not.toHaveBeenCalled()
-    expect(db.order.update).toHaveBeenCalledWith({ where: { id: 'order1' }, data: { status: 'ready' } })
+    expect(db.order.updateMany).toHaveBeenCalledWith({ where: { id: 'order1', status: 'preparing' }, data: { status: 'ready' } })
   })
 
   it("[PASS-ACTUEL] best-effort : un échec fidélité ne bloque jamais la transition 'delivered'", async () => {
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'ready', pointsEarned: 20 }))
-    db.order.update.mockResolvedValue({ id: 'order1', status: 'delivered', updatedAt: new Date(0) })
+    db.order.updateMany.mockResolvedValue({ count: 1 })
     db.loyaltyCustomer.upsert.mockRejectedValue(new Error('table missing'))
 
     const res = await patchTo('delivered')
@@ -498,7 +503,7 @@ describe('P1 — emails de statut consommateur', () => {
 
   it('[PASS-ACTUEL] chaque PATCH déclenche sendOrderStatusEmail avec le NOUVEAU statut + fulfillmentType, vers le consommateur', async () => {
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'received' }))
-    db.order.update.mockResolvedValue({ id: 'order1', status: 'preparing', updatedAt: new Date(0) })
+    db.order.updateMany.mockResolvedValue({ count: 1 })
 
     expect((await patchTo('preparing')).status).toBe(200)
     expect(emailMock).toHaveBeenCalledTimes(1)
@@ -513,7 +518,7 @@ describe('P1 — emails de statut consommateur', () => {
 
   it("[PASS-ACTUEL] best-effort : un échec d'envoi ne fait jamais échouer la transition", async () => {
     db.order.findUnique.mockResolvedValue(pickupOrder({ status: 'ready' }))
-    db.order.update.mockResolvedValue({ id: 'order1', status: 'delivered', updatedAt: new Date(0) })
+    db.order.updateMany.mockResolvedValue({ count: 1 })
     emailMock.mockRejectedValue(new Error('smtp down'))
 
     expect((await patchTo('delivered')).status).toBe(200)

@@ -71,7 +71,7 @@ beforeEach(() => {
 describe('B3 — strict France validation on PATCH /api/restaurants/[id]', () => {
   it('REFUSES the exact human-test inversion (city="30210", CP="Fournès") with a clear FR message', async () => {
     asOwner()
-    const res = await patch({ address: '4 chemin des Oliviers', city: '30210', postalCode: 'Fournès' })
+    const res = await patch({ address: '1 rue des Exemples', city: '30210', postalCode: 'Fournès' })
     expect(res.status).toBe(400)
     const json = await res.json()
     expect(json.reason).toBe('invalid_city')
@@ -81,7 +81,7 @@ describe('B3 — strict France validation on PATCH /api/restaurants/[id]', () =>
 
   it('refuses a non-5-digit postal code (CP="Fournès" with a valid city)', async () => {
     asOwner()
-    const res = await patch({ address: '4 chemin des Oliviers', city: 'Fournès', postalCode: 'Fournès' })
+    const res = await patch({ address: '1 rue des Exemples', city: 'Fournès', postalCode: 'Fournès' })
     expect(res.status).toBe(400)
     const json = await res.json()
     expect(json.reason).toBe('invalid_postal_code')
@@ -91,7 +91,7 @@ describe('B3 — strict France validation on PATCH /api/restaurants/[id]', () =>
 
   it('refuses a postal code that is digits but not exactly 5 ("302")', async () => {
     asOwner()
-    const res = await patch({ address: '4 chemin des Oliviers', city: 'Fournès', postalCode: '302' })
+    const res = await patch({ address: '1 rue des Exemples', city: 'Fournès', postalCode: '302' })
     expect(res.status).toBe(400)
     expect((await res.json()).reason).toBe('invalid_postal_code')
     expect(db.restaurant.update).not.toHaveBeenCalled()
@@ -107,18 +107,18 @@ describe('B3 — strict France validation on PATCH /api/restaurants/[id]', () =>
 
   it('ACCEPTS the corrected form (address + CP=30210 + city=Fournès) and trims the fields', async () => {
     asOwner()
-    const res = await patch({ address: ' 4 chemin des Oliviers ', city: ' Fournès ', postalCode: ' 30210 ' })
+    const res = await patch({ address: ' 1 rue des Exemples ', city: ' Fournès ', postalCode: ' 30210 ' })
     expect(res.status).toBe(200)
     expect(db.restaurant.update).toHaveBeenCalledTimes(1)
     const data = db.restaurant.update.mock.calls[0][0].data
-    expect(data.address).toBe('4 chemin des Oliviers')
+    expect(data.address).toBe('1 rue des Exemples')
     expect(data.city).toBe('Fournès')
   })
 })
 
 // ── Autorisation (pattern existant de la route, verrouillé) ──────────────────
 describe('B3 — authorization on the address edit', () => {
-  const body = { address: '4 chemin des Oliviers', city: 'Fournès', postalCode: '30210' }
+  const body = { address: '1 rue des Exemples', city: 'Fournès', postalCode: '30210' }
 
   it('anonymous → 401, no write', async () => {
     sessionMock.mockResolvedValue(null)
@@ -155,7 +155,7 @@ describe('B3 — authorization on the address edit', () => {
 
 // ── Re-géocodage obligatoire + atomicité ─────────────────────────────────────
 describe('B3 — mandatory re-geocode, never obsolete coords, atomic write', () => {
-  const body = { address: '4 chemin des Oliviers', city: 'Fournès', postalCode: '30210' }
+  const body = { address: '1 rue des Exemples', city: 'Fournès', postalCode: '30210' }
 
   it('geocode OK → NEW coords persisted in the SAME single write as the new address', async () => {
     asOwner()
@@ -163,11 +163,11 @@ describe('B3 — mandatory re-geocode, never obsolete coords, atomic write', () 
     const res = await patch(body)
     expect(res.status).toBe(200)
     // The CP sharpens the BAN match — it must reach the geocoder.
-    expect(geocodeMock).toHaveBeenCalledWith('4 chemin des Oliviers', 'Fournès', '30210')
+    expect(geocodeMock).toHaveBeenCalledWith('1 rue des Exemples', 'Fournès', '30210')
     // ATOMIC: exactly one write carrying address AND coords together.
     expect(db.restaurant.update).toHaveBeenCalledTimes(1)
     const data = db.restaurant.update.mock.calls[0][0].data
-    expect(data.address).toBe('4 chemin des Oliviers')
+    expect(data.address).toBe('1 rue des Exemples')
     expect(data.city).toBe('Fournès')
     expect(data.lat).toBe(43.94)
     expect(data.lng).toBe(4.54)
@@ -181,7 +181,7 @@ describe('B3 — mandatory re-geocode, never obsolete coords, atomic write', () 
     expect(res.status).toBe(200)
     expect(db.restaurant.update).toHaveBeenCalledTimes(1)
     const data = db.restaurant.update.mock.calls[0][0].data
-    expect(data.address).toBe('4 chemin des Oliviers')
+    expect(data.address).toBe('1 rue des Exemples')
     expect(data.lat).toBeNull()
     expect(data.lng).toBeNull()
     const json = await res.json()
@@ -271,7 +271,7 @@ describe('B3 refined — outage on an UNCHANGED address keeps the valid coords',
   it("and an outage on a CHANGED address still nulls the coords (they describe the OLD address)", async () => {
     asOwner()
     geocodeMock.mockResolvedValue({ status: 'unavailable' })
-    const res = await patch({ address: '4 chemin des Oliviers', city: 'Fournès', postalCode: '30210' })
+    const res = await patch({ address: '1 rue des Exemples', city: 'Fournès', postalCode: '30210' })
     expect(res.status).toBe(200)
     const data = db.restaurant.update.mock.calls[0][0].data
     expect(data.lat).toBeNull()
@@ -284,7 +284,7 @@ describe('B3 refined — outage on an UNCHANGED address keeps the valid coords',
 describe('B3 refined — Unicode digits in the city field are refused too', () => {
   it("refuses a FULLWIDTH numeric city '３０２１０' (IME/mobile input)", async () => {
     asOwner()
-    const res = await patch({ address: '4 chemin des Oliviers', city: '３０２１０', postalCode: '30210' })
+    const res = await patch({ address: '1 rue des Exemples', city: '３０２１０', postalCode: '30210' })
     expect(res.status).toBe(400)
     expect((await res.json()).reason).toBe('invalid_city')
     expect(db.restaurant.update).not.toHaveBeenCalled()
@@ -292,7 +292,7 @@ describe('B3 refined — Unicode digits in the city field are refused too', () =
 
   it("refuses an ARABIC-INDIC numeric city '٣٠٢١٠'", async () => {
     asOwner()
-    const res = await patch({ address: '4 chemin des Oliviers', city: '٣٠٢١٠', postalCode: '30210' })
+    const res = await patch({ address: '1 rue des Exemples', city: '٣٠٢١٠', postalCode: '30210' })
     expect(res.status).toBe(400)
     expect((await res.json()).reason).toBe('invalid_city')
     expect(db.restaurant.update).not.toHaveBeenCalled()
@@ -301,8 +301,8 @@ describe('B3 refined — Unicode digits in the city field are refused too', () =
   it("accepts a FULLWIDTH postal code '３０２１０' and forwards it NFKC-normalized to the geocoder", async () => {
     asOwner()
     geocodeMock.mockResolvedValue({ status: 'ok', coords: { latitude: 43.94, longitude: 4.54 } })
-    const res = await patch({ address: '4 chemin des Oliviers', city: 'Fournès', postalCode: '３０２１０' })
+    const res = await patch({ address: '1 rue des Exemples', city: 'Fournès', postalCode: '３０２１０' })
     expect(res.status).toBe(200)
-    expect(geocodeMock).toHaveBeenCalledWith('4 chemin des Oliviers', 'Fournès', '30210')
+    expect(geocodeMock).toHaveBeenCalledWith('1 rue des Exemples', 'Fournès', '30210')
   })
 })

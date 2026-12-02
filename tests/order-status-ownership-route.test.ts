@@ -9,7 +9,7 @@ import { NextRequest } from 'next/server'
 
 const { db, getToken, resolveScope, sendEmail, alert } = vi.hoisted(() => ({
   db: {
-    order:              { findUnique: vi.fn(), update: vi.fn() },
+    order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     // D′ L6: the delivered transition replays the refund prorata (lib/loyalty-prorata) right after the earn.
     // These three delegates are what that replay READS. Without them every call threw a TypeError that the
     // route's belt swallowed, so this file drove the delivered path with a BROKEN replay and still went
@@ -54,8 +54,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   getToken.mockResolvedValue({ role: 'restaurant' })
   resolveScope.mockResolvedValue(scopeOk())
-  db.order.update.mockImplementation(({ data }: { data: { status: string } }) =>
-    Promise.resolve({ id: 'o1', status: data.status, updatedAt: new Date('2026-07-03T10:00:00Z') }))
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.loyaltyTransaction.findFirst.mockResolvedValue(null)
   db.loyaltyTransaction.findMany.mockResolvedValue([])
   // No refund, no ledger line ⇒ the D′ L6 replay is a genuine no-op ('no_refunds'), not a swallowed crash.
@@ -73,6 +73,7 @@ it('no token → 401, no write', async () => {
   getToken.mockResolvedValue(null)
   const res = await patch('o1', { status: 'preparing' })
   expect(res.status).toBe(401)
+  expect(db.order.updateMany).not.toHaveBeenCalled()
   expect(db.order.update).not.toHaveBeenCalled()
 })
 
@@ -81,6 +82,7 @@ it('wrong role (consumer) → 403, scope never resolved, no write', async () => 
   const res = await patch('o1', { status: 'preparing' })
   expect(res.status).toBe(403)
   expect(resolveScope).not.toHaveBeenCalled()
+  expect(db.order.updateMany).not.toHaveBeenCalled()
   expect(db.order.update).not.toHaveBeenCalled()
 })
 
@@ -91,7 +93,7 @@ it('AUTHORIZED — restaurant owns the order → 200, status advanced (KDS /prep
   const res = await patch('o1', { status: 'preparing' })
   expect(res.status).toBe(200)
   expect(await res.json()).toMatchObject({ status: 'preparing' })
-  expect(db.order.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'preparing' } }))
+  expect(db.order.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'preparing' } }))
 })
 
 it('OUT-OF-SCOPE — restaurant does NOT own the order → 404, NO write (IDOR closed)', async () => {
@@ -100,6 +102,7 @@ it('OUT-OF-SCOPE — restaurant does NOT own the order → 404, NO write (IDOR c
   })
   const res = await patch('oX', { status: 'preparing' })
   expect(res.status).toBe(404)
+  expect(db.order.updateMany).not.toHaveBeenCalled()
   expect(db.order.update).not.toHaveBeenCalled()
 })
 
@@ -111,7 +114,7 @@ it('admin is a superuser — may mutate an order of a NON-owned establishment �
   })
   const res = await patch('o3', { status: 'delivered' })
   expect(res.status).toBe(200)
-  expect(db.order.update).toHaveBeenCalled()
+  expect(db.order.updateMany).toHaveBeenCalled()
 })
 
 it('invalid transition on an OWNED order still → 422 (state machine intact)', async () => {
@@ -120,6 +123,7 @@ it('invalid transition on an OWNED order still → 422 (state machine intact)', 
   })
   const res = await patch('o1', { status: 'delivered' }) // received → delivered not allowed
   expect(res.status).toBe(422)
+  expect(db.order.updateMany).not.toHaveBeenCalled()
   expect(db.order.update).not.toHaveBeenCalled()
 })
 
@@ -150,8 +154,8 @@ it('D′ L6 — delivered writes the deliveredAt anchor in the SAME write as the
   const res = await patch('o1', { status: 'delivered' })
   expect(res.status).toBe(200)
   // One write, carrying both — never a second update, which could land minutes later or not at all.
-  expect(db.order.update).toHaveBeenCalledTimes(1)
-  const arg = db.order.update.mock.calls[0][0] as { data: Record<string, unknown> }
+  expect(db.order.updateMany).toHaveBeenCalledTimes(1)
+  const arg = db.order.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }
   expect(arg.data.status).toBe('delivered')
   expect(arg.data.deliveredAt, 'the claim window is anchored on the delivery instant').toBeInstanceOf(Date)
 })
@@ -163,15 +167,15 @@ it('D′ L6 — an anchor already set is never overwritten, and no other status 
     fulfillmentType: 'delivery', deliveredAt: anchored,
   })
   await patch('o1', { status: 'delivered' })
-  expect((db.order.update.mock.calls[0][0] as { data: Record<string, unknown> }).data)
+  expect((db.order.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }).data)
     .not.toHaveProperty('deliveredAt')
 
-  db.order.update.mockClear()
+  db.order.updateMany.mockClear()
   db.order.findUnique.mockResolvedValue({
     id: 'o1', status: 'received', restaurantId: 'r1', pointsEarned: 0, consumerId: 'c1',
     fulfillmentType: 'delivery', deliveredAt: null,
   })
   await patch('o1', { status: 'preparing' })
-  expect((db.order.update.mock.calls[0][0] as { data: Record<string, unknown> }).data)
+  expect((db.order.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }).data)
     .not.toHaveProperty('deliveredAt')
 })

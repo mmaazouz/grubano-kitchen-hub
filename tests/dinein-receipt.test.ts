@@ -43,7 +43,7 @@ const PAID_TICKET = {
     { name: 'Tiramisu', unitPrice: 6.5, quantity: 1 },
   ],
   restaurant: {
-    name: 'Gnocchi Bar', address: '12 rue des Antiquaires', city: 'Orange',
+    name: 'Gnocchi Bar', address: '2 rue des Exemples', city: 'Orange',
     operator: { officialName: null },
   },
   restaurantTable: { name: 'T4' },

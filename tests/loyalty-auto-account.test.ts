@@ -12,7 +12,7 @@ vi.mock('next-auth/jwt', () => ({ getToken: getTokenMock }))
 
 const { db } = vi.hoisted(() => ({
   db: {
-    order:              { findUnique: vi.fn(), update: vi.fn() },
+    order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     operator:           { findUnique: vi.fn() },
     loyaltyCustomer:    { upsert: vi.fn(), update: vi.fn() , findUnique: vi.fn() },
     loyaltyTransaction: { findFirst: vi.fn(), create: vi.fn() },
@@ -73,7 +73,8 @@ beforeEach(() => {
     id: 'order1', status: 'picked_up', restaurantId: 'rest1', pointsEarned: 12, consumerId: 'op1',
     deliveredAt: null, total: 24, stripePaymentIntentId: 'pi_loyalty',
   })
-  db.order.update.mockResolvedValue({ id: 'order1', status: 'delivered', updatedAt: new Date(0) })
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.operator.findUnique.mockResolvedValue({ email: 'buyer@example.com', name: 'Buyer' })
   db.loyaltyCustomer.upsert.mockResolvedValue({ id: 'lc1' })
   db.loyaltyCustomer.findUnique.mockResolvedValue({ recoveryOffsetPoints: 0 })

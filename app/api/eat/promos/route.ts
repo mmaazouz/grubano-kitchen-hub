@@ -5,8 +5,8 @@ import { prisma } from '@/lib/prisma'
 // GET /api/eat/promos — restaurants with ≥ 1 ACTIVE promotion (chantier P2).
 //
 // PUBLIC, read-only, display only — the P1 engine alone decides at checkout.
-// One grouped query (window + active + V1 types, archived establishments
-// excluded), then grouped per establishment with its BEST promo for display
+// One grouped query (window + active + V1 types, unpublished and archived
+// establishments excluded), then grouped per establishment with its BEST promo for display
 // (heuristic: highest percent first, else highest fixed — the true « best »
 // stays the server's pickBestPromotion on the real basket). Short cache.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -28,7 +28,11 @@ export async function GET() {
         startDate: { lte: now },
         endDate:   { gte: now },
         type:      { in: ['percent', 'fixed'] },
-        brand:     { restaurant: { archivedAt: null } },
+        // PUBLISHED establishments only (isActive = admin publication barrier,
+        // archivedAt = soft delete) — same rule as the public catalogue
+        // (lib/public-restaurant.isPubliclyListed). An establishment under
+        // review or paused is neither listed nor counted in the banner.
+        brand:     { restaurant: { isActive: true, archivedAt: null } },
       },
       select: {
         id: true, name: true, type: true, discount: true, conditions: true,

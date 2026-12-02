@@ -257,10 +257,18 @@ export async function PUT(req: Request) {
     // 404 (not 403) cross-tenant: a foreign dish's existence is not confirmed.
     const existing = await prisma.menuItem.findUnique({
       where:  { id },
-      select: { id: true, brand: { select: { operatorId: true } } },
+      select: { id: true, brandId: true, brand: { select: { operatorId: true } } },
     })
     if (!existing || (!isActiveAdmin(operator) && existing.brand.operatorId !== operator.id)) {
       return NextResponse.json({ error: 'Plat introuvable' }, { status: 404 })
+    }
+    // A dish may only MOVE to a brand its caller also owns (same rule as POST). Owning the dish
+    // is not enough: the target brand decides which restaurant's public, orderable menu shows it.
+    if (operator.role !== 'admin' && data.brandId !== undefined && data.brandId !== existing.brandId) {
+      const target = await prisma.brand.findFirst({ where: { id: data.brandId, operatorId: operator.id }, select: { id: true } })
+      if (!target) {
+        return NextResponse.json({ error: 'Marque introuvable' }, { status: 404 })
+      }
     }
 
     const item = await prisma.menuItem.update({

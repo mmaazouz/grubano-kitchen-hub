@@ -9,7 +9,7 @@
 // entry but open at send (false, true) gets the Off variant, never the generic e-mail silent about the money.
 // D′ L1: the route reads lib/claim-flags, which reads process.env at each site — NO gate is mocked here. The gate is opened
 // THE REAL WAY (the legacy lease of tests/support/claims-window, or the product SURFACE flag) and flipped BETWEEN the two
-// reads from inside the order.update mock, which the route calls after the entry read and before the send read: the ER-C20
+// reads from inside the order.updateMany mock, which the route calls after the entry read and before the send read: the ER-C20
 // scenario (a lease closing — or opening — mid-request) is played on the real environment, with a witness of both reads.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -17,7 +17,7 @@ import { openClaimsWindow, closeClaimsWindow } from './support/claims-window'
 
 const { db, getToken, resolveScope, sendEmail, paidEmail, offEmail, alertMock } = vi.hoisted(() => ({
   db: {
-    order:              { findUnique: vi.fn(), update: vi.fn() },
+    order:              { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     claim:              { create: vi.fn() },
     loyaltyTransaction: { findFirst: vi.fn(), create: vi.fn() },
     loyaltyCustomer:    { upsert: vi.fn(), update: vi.fn() },
@@ -55,31 +55,31 @@ const setGate = (shape: Shape, open: boolean) => {
   if (shape === 'legacy lease') openClaimsWindow()
   else process.env.CLAIMS_SURFACE_ENABLED = 'true'
 }
-const updated = (status: string) => ({ id: 'o1', status, updatedAt: new Date('2026-09-12T10:00:00Z') })
-
-/** What the two gate reads could see: recorded around the flip, which happens inside order.update (between the reads). */
+/** What the two gate reads could see: recorded around the flip, which happens inside order.updateMany (between the reads). */
 const witness = { surfaceBeforeFlip: null as boolean | null, preMoneyAfterFlip: null as boolean | null, flips: 0 }
 /** The gate answers `entry` at the entry read and `send` at the send read (and after). */
 const gate = (shape: Shape, entry: boolean, send: boolean) => {
   setGate(shape, entry)
-  db.order.update.mockImplementation(({ data }: { data: { status: string } }) => {
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockImplementation(() => {
     witness.surfaceBeforeFlip = claimsSurfaceOpen()
     setGate(shape, send)
     witness.preMoneyAfterFlip = claimNoticeGate('pre_money')
     witness.flips++
-    return Promise.resolve(updated(data.status))
+    return Promise.resolve({ count: 1 })
   })
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  for (const m of [paidEmail, offEmail, sendEmail, db.order.update, db.restaurant.findUnique]) m.mockReset()
+  for (const m of [paidEmail, offEmail, sendEmail, db.order.updateMany, db.restaurant.findUnique]) m.mockReset()
   killSwitch()
   witness.surfaceBeforeFlip = null; witness.preMoneyAfterFlip = null; witness.flips = 0
   getToken.mockResolvedValue({ role: 'restaurant' })
   resolveScope.mockResolvedValue({ ok: true, operatorId: 'op1', role: 'restaurant', ownedIds: ['r1'], restaurantId: 'r1' })
   db.order.findUnique.mockResolvedValue({ id: 'o1', status: 'received', restaurantId: 'r1', consumerId: 'c1', paymentStatus: 'paid', total: 42.5, pointsEarned: 8, fulfillmentType: 'delivery' })
-  db.order.update.mockImplementation(({ data }: { data: { status: string } }) => Promise.resolve(updated(data.status)))
+  // status route writes through updateMany (atomic CAS, Mission 5 audit)
+  db.order.updateMany.mockResolvedValue({ count: 1 })
   db.loyaltyTransaction.findFirst.mockResolvedValue(null)
   db.operator.findUnique.mockResolvedValue({ email: 'lea@x.fr', name: 'Léa' })
   db.restaurant.findUnique.mockResolvedValue({ name: 'Gnocchi Bar' })

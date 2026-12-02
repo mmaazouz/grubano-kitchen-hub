@@ -6,6 +6,7 @@ import { callerOperator } from '@/lib/operator-session'
 import { geocodeAddressDetailed, isPlausibleAddress, haversineKm } from '@/lib/geocode'
 import { isNumericOnly, normalizeFrenchPostalCode, ADDRESS_FIELD_ERRORS } from '@/lib/address-validation'
 import { realReviewCounts, honestRating } from '@/lib/review-stats'
+import { toPublicRestaurantCard } from '@/lib/public-restaurant'
 
 // ── GET /api/restaurants ──────────────────────────────────────────────────────
 // Query params:
@@ -28,6 +29,11 @@ import { realReviewCounts, honestRating } from '@/lib/review-stats'
 //              nearest-of-any-category and set categoryHadNoMatch: true so
 //              the frontend can show a "Pas de X près de vous, voici…" hint.
 //   limit    – hard cap on returned rows (default 24, max 60)
+//
+// PRIVACY (hotfix 2026-10-27) — a listing card NEVER carries the street
+// address nor the establishment's coordinates (lib/public-restaurant
+// whitelist). lat/lng are read in the geo branch ONLY to compute distanceKm
+// server-side; the legacy branch does not even load them.
 //
 // At 10k+ restaurants, move the distance calculation to SQL
 // (MySQL ST_Distance_Sphere or a PostGIS index). Fetching all active
@@ -93,8 +99,8 @@ export async function GET(req: Request) {
           // si « Gratuit » (livraison offerte) a un sens pour ce restaurant.
           deliveryEnabled: true,
           city:         true,
-          address:      true,
-          isActive:     true,
+          // PRIVACY: lat/lng are loaded ONLY to compute distanceKm below — they
+          // are NOT serialized (toPublicRestaurantCard whitelist). No address.
           lat:          true,
           lng:          true,
         },
@@ -168,7 +174,7 @@ export async function GET(req: Request) {
       const shown  = combined.slice(0, limit)
       const counts = await realReviewCounts(shown.map(r => r.id))
       return NextResponse.json({
-        restaurants: shown.map(r => honestRating(r, counts.get(r.id) ?? 0)),
+        restaurants: shown.map(r => toPublicRestaurantCard(honestRating(r, counts.get(r.id) ?? 0), r.distanceKm)),
         total:        combined.length,
         radiusUsedKm,                         // null = no radius cap (Infinity)
         categoryHadNoMatch,                   // true = we widened past category
@@ -227,10 +233,7 @@ export async function GET(req: Request) {
           // si « Gratuit » (livraison offerte) a un sens pour ce restaurant.
           deliveryEnabled: true,
           city:         true,
-          address:      true,
-          isActive:     true,
-          lat:          true,
-          lng:          true,
+          // PRIVACY: no address / lat / lng / isActive on a public card.
         },
       }),
       prisma.restaurant.count({ where }),
@@ -248,7 +251,7 @@ export async function GET(req: Request) {
     // V4-2 : même gate d'honnêteté que la branche géo.
     const counts = await realReviewCounts(filtered.map(r => r.id))
     return NextResponse.json({
-      restaurants: filtered.map(r => ({ ...honestRating(r, counts.get(r.id) ?? 0), distanceKm: null })),
+      restaurants: filtered.map(r => toPublicRestaurantCard(honestRating(r, counts.get(r.id) ?? 0), null)),
       total,
       take,
       skip,
