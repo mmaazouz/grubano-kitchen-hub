@@ -207,7 +207,9 @@ function fail(step, action) {
   const sqlText = fs.readFileSync(sqlPath, 'utf8')
   const sizeBytes = Buffer.byteLength(sqlText)
   const insertCount = (sqlText.match(/^INSERT INTO /gm) || []).length
-  const completed = /-- Dump completed/.test(sqlText)
+  // R117 — the completion trailer must sit in the LAST 256 BYTES (it is the final line of a complete dump): the same
+  // text mid-dump (a comment, a row value) must not vouch for a truncated dump. Same rule as r99-staging-migrate.js.
+  const completed = /-- Dump\s+completed/.test(Buffer.from(sqlText).subarray(-256).toString('latin1'))
   if (sizeBytes < 512) { cleanup(sqlPath); return fail(`5 verify: dump trivially small (${sizeBytes} bytes, < 512)`) }
   if (!completed) { cleanup(sqlPath); return fail('5 verify: no "-- Dump completed" marker (truncated dump)') }
   if (totalRows > 0 && insertCount < 1) { cleanup(sqlPath); return fail(`5 verify: 0 INSERT statements but live database has ${totalRows} rows`) }
