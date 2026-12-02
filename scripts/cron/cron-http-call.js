@@ -71,10 +71,11 @@ function parseArgs(argv) {
 
 /**
  * @param {{argv: string[], env: Record<string,string|undefined>, fetchImpl?: typeof fetch,
- *          out?: (s: string) => void, err?: (s: string) => void}} p
+ *          out?: (s: string) => void, err?: (s: string) => void, timeoutMs?: number}} p
+ * timeoutMs: R122 test seam (a function parameter, never an env); default TIMEOUT_MS = 60 s.
  * @returns {Promise<number>} the exit code
  */
-async function run({ argv, env, fetchImpl, out, err }) {
+async function run({ argv, env, fetchImpl, out, err, timeoutMs }) {
   const stdout = out || ((s) => process.stdout.write(s + '\n'))
   const stderr = err || ((s) => process.stderr.write(s + '\n'))
   const fail = (msg) => { stderr(`::error::cron-http-call: ${msg}`); return EXIT_ERROR }
@@ -108,7 +109,7 @@ async function run({ argv, env, fetchImpl, out, err }) {
       method,
       headers,
       redirect: 'manual',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : TIMEOUT_MS),
     })
     status = res.status
     try { body = await res.text() } catch (_) { body = null }
