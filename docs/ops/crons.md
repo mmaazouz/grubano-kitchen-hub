@@ -189,6 +189,20 @@ Les 3 lignes cPanel existantes (§2 : `ledger-check-probe` 07:00, `monthly-invoi
 
 Les tâches HTTP qui ne tournaient que sur GitHub sont lancées par `scripts/cron/cpanel-run.js <tâche>` (livré par le deploy avec `scripts/cron/*.js`). Il lit `<app>/.env.local` (même lecteur que `server.js` : CRLF, guillemets, variable déjà posée gagne) dans un objet privé, prend `CRON_TARGET_BASE_URL` sinon `NEXTAUTH_URL`, la passe au garde existant `cron-target-guard.js` (staging https sans chemin ; **production refusée**, `CRON_ALLOW_PRODUCTION` jamais lu), puis exécute le même appel et le même contrat de sortie que le step du workflow (0 = ok, disabled/blocked = 0 + `::warning`, sinon 1). Verrou par tâche `tmp/cron-locks/<tâche>.lock` (périmé après 15 min ; un second lancement concurrent sort en 0 avec « skipped: previous run still active »). Chaque ligne de sortie est préfixée `<ISO UTC> <tâche>` ; jamais de jeton, d'en-tête, de corps ni d'environnement.
 
+### Garde-fous R122 (durcissement du lanceur)
+
+| Garde-fou | Comportement |
+|---|---|
+| **Liste d'activation opérateur** `~/app.grubano.com/tmp/cron-state/enabled-tasks` | Une ligne par tâche activée : `<tâche> [since=<ISO UTC>] [founder-authorised]`. Une tâche **absente** (ou commentée avec `#`) sort en **exit 3** « disabled by operator » **avant** la lecture de `.env.local` et **sans appel réseau**. Aucun fichier = rien ne tourne. Les 8 tâches HTTP ont besoin d'une ligne. |
+| **`orders-confirm-sweep`** (peut envoyer des e-mails transactionnels) | Sa ligne doit en plus contenir le mot `founder-authorised`, sinon exit 3. **L'écrire exige une autorisation fondateur distincte** (voir ci-dessous). |
+| **État** `tmp/cron-state/<tâche>.json` | `{lastRunAt, lastKind}` écrit (fichier temporaire + rename, fichier 0600, dossier 0700) après chaque passage `ok` / `disabled` / `blocked`. Jamais après une erreur, un « skipped » ou un exit 3. Aucun secret, aucune donnée. |
+| **`heartbeat`** | `cpanel-run.js heartbeat` : AUCUN appel réseau, AUCUN secret. Sort en **exit 1 sur stderr** si une tâche **activée** n'a pas tourné depuis plus de : balayages **2 h**, quotidiennes **26 h**, mensuelle **32 jours** ; ou si elle n'a jamais tourné alors que son `since=` date de plus que cette limite. Une tâche non activée, ou activée sans `since=` et jamais exécutée, **ne déclenche jamais d'alarme** (activation progressive sans faux positif). Sain = une ligne sur stdout. |
+| **Anciennes tâches cPanel** (`ledger-check-probe`, `creator-earnings-mature`, `monthly-invoices`) | Elles ne passent pas par le lanceur : le `heartbeat` ne les voit que si elles sont enveloppées avec `cpanel-run.js mark <tâche> $?` (voir lignes ci-dessous ; exit 0/3/4 du script = passage enregistré, tout autre exit = rien). Tant qu'elles ne sont pas enveloppées elles restent invisibles (pas d'alarme). |
+| **Délai d'appel** | 60 s (`cron-http-call.TIMEOUT_MS`, connexion + en-têtes + corps) et garde-fou processus à 90 s : un serveur qui ne répond pas = **exit 1**, ligne `no response (error: TimeoutError)`. |
+| **Verrou** | `tmp/cron-locks/<tâche>.lock`, périmé après 15 min ; la reprise d'un verrou périmé est sérialisée (fichier `.reclaim`), la libération ne supprime que SON verrou : deux processus ne peuvent plus exécuter la même tâche en même temps. |
+| **Journaux** | Lignes `<ISO UTC> <tâche> <texte>` ; statut HTTP et NOM de champ uniquement : jamais jeton, en-tête, corps, e-mail, identifiant. Avertissement `::warning::log file mode is …` (une ligne) si le journal redirigé est plus large que 0600 (le lanceur ne fait jamais de `chmod`). |
+| **Erreurs claires, sans réseau** | tâche inconnue, `.env.local` absent, `.env.local` mal formé (aucune ligne `CLE=VALEUR`, BOM), jeton absent / vide / caractères interdits dans un en-tête (le NOM de la variable est cité, jamais la valeur) : exit 1. |
+
 ### Crontab proposé (horloge serveur UTC+1, minutes décalées pour éviter les pics)
 
 ```cron
@@ -203,11 +217,69 @@ Les tâches HTTP qui ne tournaient que sur GitHub sont lancées par `scripts/cro
 0 5 * * *   cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js claims-reconcile-refunds >> /home/deyi0010/logs/cron-claims-reconcile-refunds.log 2>&1
 # Mensuel (le 1er, après monthly-invoices 08:00)
 20 8 1 * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js franchise-settlements >> /home/deyi0010/logs/cron-franchise-settlements.log 2>&1
+# Détecteur de tâche manquante (quotidien, après les quotidiennes) : stdout jeté, stderr + exit 1 = e-mail cPanel (MAILTO) seulement si problème
+10 9 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js heartbeat > /dev/null
 ```
 
+Anciennes tâches, **enveloppées** pour que le `heartbeat` les voie (le même `>> journal 2>&1`, le script d'origine inchangé ; `$?` = code de sortie du script ; **n'envelopper qu'avec l'autorisation prévue**, sinon elles restent telles que relevées §2) :
+
+```cron
+30 6 * * *  cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/creator-earnings-mature.js >> /home/deyi0010/logs/cron-creator-earnings-mature.log 2>&1; /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js mark creator-earnings-mature $? >> /home/deyi0010/logs/cron-creator-earnings-mature.log 2>&1
+0 7 * * *   cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/ledger-check-probe.js >> /home/deyi0010/logs/cron-ledger-check-probe.log 2>&1; /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js mark ledger-check-probe $? >> /home/deyi0010/logs/cron-ledger-check-probe.log 2>&1
+0 8 1 * *   cd /home/deyi0010/app.grubano.com && /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/monthly-invoices.js >> /home/deyi0010/logs/cron-monthly-invoices.log 2>&1; /home/deyi0010/nodevenv/app.grubano.com/24/bin/node scripts/cron/cpanel-run.js mark monthly-invoices $? >> /home/deyi0010/logs/cron-monthly-invoices.log 2>&1
+```
+
+### Procédure d'activation d'une tâche (opérateur)
+
+1. Créer le journal en 0600 **avant** la première exécution : `umask 077; touch ~/logs/cron-<tâche>.log` (`>>` le créerait sinon avec le umask par défaut). Si le journal existe déjà : `chmod 600`.
+2. Créer le dossier et la liste : `umask 077; mkdir -p ~/app.grubano.com/tmp/cron-state`.
+3. **Activer** la tâche (une ligne ; la date `since=` est celle de l'ajout de la ligne cPanel, elle arme l'alarme « jamais exécutée ») :
+   `echo "positions-sweep since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> ~/app.grubano.com/tmp/cron-state/enabled-tasks`
+4. Ajouter la ligne cPanel de la tâche, contrôler le premier passage dans le journal (`ok` / `disabled`), puis `cpanel-run.js heartbeat` à la main (exit 0).
+5. `orders-confirm-sweep` : la ligne doit être `orders-confirm-sweep since=… founder-authorised`. **Ne l'écrire qu'avec une autorisation fondateur distincte** : cette tâche peut envoyer des e-mails transactionnels (confirmation de commande au client, « nouvelle commande » au restaurant). Idempotence : voir la procédure de bascule ci-dessous.
+
+### Retour arrière (testé : `tests/r122-cpanel-hardening.test.ts`)
+
+- **Arrêt d'une tâche, sans toucher au crontab** : supprimer ou commenter (`#`) sa ligne dans `enabled-tasks`. Au passage suivant le lanceur sort en exit 3 « disabled by operator », sans lire `.env.local` et sans aucun appel réseau. Effet immédiat (le fichier est relu à chaque exécution).
+- **Arrêt de tout** : vider `enabled-tasks` (ou le supprimer) ; ou commenter les lignes cPanel (`#R122-disabled `).
+- **Secours GitHub** : `cron.yml` reste exécutable à la main (`workflow_dispatch`, groupes all/daily/monthly/sweep) ; il n'a plus de `schedule`.
+- Les 3 anciennes lignes de §2 sont indépendantes de tout ceci.
+
+### Procédure de bascule GitHub → cPanel (sans trou, sans double exécution, sans perte)
+
+**Règle : on AJOUTE cPanel pendant que GitHub tourne encore, on contrôle, puis seulement on retire GitHub. Jamais l'inverse.** La PR #32 (qui retire le `schedule` de `main`) **doit rester non fusionnée** jusqu'à l'étape 8. Rien n'est poussé, déployé ni ajouté au crontab sans l'autorisation fondateur correspondante (🔐).
+
+Pourquoi un chevauchement GitHub + cPanel est sûr, tâche par tâche :
+
+| Tâche | Chevauchement | Justification (code lu) |
+|---|---|---|
+| `orders-confirm-sweep` | **sûr** (au pire deux passages dont un vide) | Chaque e-mail passe par `sendOnce` → `sendTransactional({dedupeKey})` : l'idempotence est un **INSERT unique** `emailDispatch.create({trigger, dedupeKey})` (`lib/transactional-emails.ts` l. 170-176, create à la l. 172), contrainte `@@unique([trigger, dedupeKey])` (`prisma/schema.prisma` l. 698). Le second appelant reçoit `P2002` et retourne `duplicate` sans envoyer (l. 174-176). La réservation n'est relâchée (l. 207-211) que si l'envoi a échoué ou a été sauté : un nouveau passage peut alors renvoyer, ce qui est voulu. La route `/api/admin/orders/confirm-sweep` est bornée (48 h / 100 par passage) et réutilise les mêmes triggers et `dedupeKey` que `/confirm`. |
+| `positions-sweep` | sûr | drapeaux logistiques OFF : aucune écriture ; ON, purge idempotente |
+| `reconcile-ghost-orders`, `claims-stale-alerts`, `claims-reconcile-refunds` | sûr | lecture / alerte idempotente par réclamation / comparaison-et-échange |
+| `onboarding-nudges` | **sûr, même doublé** | la route est verrouillée par `ONBOARDING_NUDGE_ENABLED` (défaut OFF) : OFF = `200 {ok:true, gated:true}` avant toute lecture ni envoi (`app/api/admin/onboarding-nudges/run/route.ts` l. 132-134), ce que le contrat cron classe « disabled ». Même si le drapeau était ON, chaque (opérateur, rôle, niveau) est **réservé avant l'envoi** par `onboardingNudge.create` sous `@@unique([operatorId, role, level])` (`schema.prisma` l. 226 ; route l. 91-97, `create` l. 93, `P2002` l. 95) : le doublon reçoit `P2002` → `skipped`. Un envoi qui échoue après la réservation n'est pas rejoué (comportement existant, indépendant du scheduler). |
+| `creator-payouts`, `franchise-settlements` | sûr | réponse `disabled` (404 masqué) attendue : aucun effet ; **STOP** si autre chose |
+
+Étapes (chacune = un accord distinct 🔐 ; PR #32 non fusionnée jusqu'à 8) :
+
+0. **État initial** : GitHub planifie encore (ancien `cron.yml` de `main`), cPanel ne lance que L1-L3, `enabled-tasks` absent. Rien à faire.
+1. 🔐 **Livrer le code** (train staging avec ce correctif) : le déploiement copie `scripts/cron/*.js`. Pas de crontab touché ; sans `enabled-tasks`, même une ligne ajoutée par erreur sortirait en exit 3.
+2. 🔐 **Vérification à vide** : `cpanel-run.js inconnue` → exit 1 (node, chemin, chargement) ; `cpanel-run.js heartbeat` → exit 0. Aucun appel réseau.
+3. 🔐 **Journaux + dossier** (procédure §« Procédure d'activation », étapes 1-2).
+4. 🔐 **`positions-sweep`** : ligne `enabled-tasks` (avec `since=`) PUIS ligne cPanel `7,27,47`. Critère de passage : 3 passages consécutifs `ok`. GitHub continue.
+5. 🔐🔐 **`orders-confirm-sweep`** : **autorisation fondateur distincte (e-mails)**. Ligne avec `founder-authorised` PUIS ligne cPanel `9,29,49`. Critère : 24 h avec un passage à chaque créneau, aucun `error`, pas de `skipped` répétés. GitHub continue en parallèle (filet ; doublon inoffensif, voir tableau).
+6. 🔐 **Quotidiennes puis `franchise-settlements`** : une ligne `enabled-tasks` puis une ligne cPanel à la fois ; `ok` / `disabled` seulement. Pour `onboarding-nudges` : `gated`/`disabled` attendu tant que le drapeau est OFF.
+7. 🔐 **Ligne `heartbeat`** (09:10) ; contrôle à J+1 : exit 0 ; test de l'alarme en commentant une ligne `enabled-tasks` ne la déclenche PAS (désactivation volontaire) mais l'absence d'un passage d'une tâche activée la déclenche.
+8. 🔐 **Fusion PR #32** (après revérification `Deploy to Production = disabled_manually`) : GitHub cesse de planifier, cPanel tourne déjà → aucun trou. Contrôle J+1 : plus de nouveau run `schedule` (`gh run list -w 306400155 -e schedule`).
+
+**Critères d'arrêt (STOP, on revient en arrière sans attendre)** :
+- une ligne `error` dans un journal cPanel : retirer la ligne de la tâche dans `enabled-tasks` (immédiat) ; GitHub couvre tant que l'étape 8 n'est pas faite ;
+- une tâche d'argent (`creator-payouts`, `franchise-settlements`) qui ne répond pas `disabled`/`blocked` : STOP immédiat ;
+- `orders-confirm-sweep` : toute ligne `error`, ou un e-mail en double signalé ;
+- `skipped` répété (verrou) ou avertissement de mode de journal/`.env.local` non corrigé ;
+- toute ligne ou toute URL qui pointe autre chose que `https://app.grubano.com` (le lanceur refuse déjà la production : si vous voyez `CRON TARGET REFUSED`, c'est la configuration qu'il faut corriger, pas le garde).
+Après l'étape 8, un échec cPanel se rattrape à la main : `gh workflow run 306400155 -f group=sweep` (🔐 ; les e-mails de rattrapage sont idempotents).
+
 Notes :
-- Créer les fichiers de log **en 0600 avant** la première exécution (`umask 077; touch ~/logs/cron-<tâche>.log`) : `>>` les créerait sinon avec le umask par défaut.
-- `.env.local` doit rester en 0600 (le lanceur avertit sur POSIX si le mode est plus large, sans échouer).
-- Les secrets requis dans `.env.local` : `CRON_SECRET` (positions-sweep, Bearer), `INTERNAL_CRON_TOKEN` (les autres, `X-Internal-Token`), `NEXTAUTH_URL` ou `CRON_TARGET_BASE_URL` (staging).
+- Les secrets requis dans `.env.local` : `CRON_SECRET` (positions-sweep, Bearer), `INTERNAL_CRON_TOKEN` (les autres, `X-Internal-Token`), `NEXTAUTH_URL` ou `CRON_TARGET_BASE_URL` (staging). `.env.local` doit rester en 0600 (avertissement sur POSIX, sans échec).
 - Le tableau des tâches vit **uniquement** dans `cpanel-run.js` ; `tests/r118-cpanel-run.test.ts` le compare au `cron.yml` (méthode, chemin, auth, spec) pour qu'ils ne dérivent pas.
-- **RIEN ne doit être ajouté au crontab cPanel sans une autorisation fondateur séparée** : ce bloc est une proposition, il n'a pas été installé. Ne pas activer en même temps un `schedule` GitHub (doublon).
+- **RIEN ne doit être ajouté au crontab cPanel ni à `enabled-tasks` sans une autorisation fondateur séparée** : ces blocs sont des propositions, rien n'a été installé. Ne pas activer en même temps un `schedule` GitHub (doublon).

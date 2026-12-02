@@ -71,8 +71,9 @@ const CRON_CONFIG_40DA45E: Record<string, string> = {
   '.github/workflows/tests.yml':                '593120f3009bca35eac5be8556710036d2aec9644e88538333b5a44e0be26287',
   /* R107 — three NEW library/entry files of scripts/cron (founder decision 2026-12-01): cron-outcome.js (classification + exit codes), cron-http-call.js (the one HTTP caller of cron.yml, re-validates BASE with the guard), cron-step.js (maps exit 0/3/4 to green, anything else to red). cron-target-guard.js is UNCHANGED (founder rules 2026-12-01: exact 404, no 403 tolerance — cron-outcome/http-call/step + creator-earnings-mature + monthly-invoices re-pinned). */
   /* R118 — cpanel-run.js (founder decision 2026-12-02, option A: cPanel is the scheduler; cron.yml loses its `schedule` block and re-pinned). New library/entry file, reuses cron-http-call/cron-step/cron-target-guard UNCHANGED. */
-  'scripts/cron/cpanel-run.js':                  '9a09b437ed53c175f366ad393a6ec3c920ad2497b3df41832e5ac712e9ddecaa',
-  'scripts/cron/cron-http-call.js':             '35afe40b3c42d93b7197aa3cc8a0fd2d7faa02e1e67b1c34bbf6e3a8f47e89b9',
+  /* R122 — cPanel launcher hardening (founder decision option A, mission R122): cpanel-run.js gains the operator allowlist (tmp/cron-state/enabled-tasks, exit 3), state files + heartbeat/mark, race-free lock, log-permission warning, early clear errors; cron-http-call.js gains ONLY an optional timeoutMs function parameter (default unchanged 60 s). Guard, outcome and step files UNCHANGED; still staging-only, no new secret, no schedule. */
+  'scripts/cron/cpanel-run.js':                  '9b525ec802aaf327cc17ca0dfc0698f116b11f9fb255c9a055a7daea6afe0adb',
+  'scripts/cron/cron-http-call.js':             '0c7a62952effe8f14d562c66bdb20bb488fdcedd89afec1fc0a031e11f4b3e79',
   'scripts/cron/cron-outcome.js':               '0725e07e9dac554ee7c1852eb3df1a61c4c77543667e2348c43b2fac4d603112',
   'scripts/cron/cron-step.js':                  '5648fb1878c09335c2e5afdb9bbe8ce05b71fbc21fd9ee876085900df6412659',
   'scripts/cron/cron-target-guard.js':          '0f6a3f69020caff6ae47920a617b5d8021ec36242406fd6fefd9cddb8011f6ae',

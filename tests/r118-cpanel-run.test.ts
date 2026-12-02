@@ -39,6 +39,9 @@ afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true 
 function appRoot(envText?: string): string {
   const d = mk()
   if (envText !== undefined) writeFileSync(join(d, '.env.local'), envText, { mode: 0o600 })
+  // R122: every task must be listed by the operator (tmp/cron-state/enabled-tasks) to run at all.
+  mkdirSync(join(d, 'tmp', 'cron-state'), { recursive: true })
+  writeFileSync(join(d, 'tmp', 'cron-state', 'enabled-tasks'), Object.keys(launcher.TASKS).map((t) => `${t} founder-authorised`).join('\n') + '\n')
   return d
 }
 const goodEnv = (extra = '') => `NEXTAUTH_URL=${STAGING}\nINTERNAL_CRON_TOKEN=${INTERNAL}\nCRON_SECRET=${BEARER}\n${extra}`
@@ -309,6 +312,8 @@ describe('R118 — CLI (spawned, nothing reachable)', () => {
     const d = mk(); mkdirSync(join(d, 'scripts', 'cron'), { recursive: true })
     for (const f of readdirSync('scripts/cron')) if (f.endsWith('.js')) copyFileSync(join('scripts/cron', f), join(d, 'scripts', 'cron', f))
     if (envText !== undefined) writeFileSync(join(d, '.env.local'), envText)
+    mkdirSync(join(d, 'tmp', 'cron-state'), { recursive: true })
+    writeFileSync(join(d, 'tmp', 'cron-state', 'enabled-tasks'), Object.keys(launcher.TASKS).map((t) => `${t} founder-authorised`).join('\n') + '\n')
     return d
   }
   const cli = (d: string, ...args: string[]) => spawnSync(process.execPath, [join(d, 'scripts', 'cron', 'cpanel-run.js'), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } as unknown as NodeJS.ProcessEnv })
